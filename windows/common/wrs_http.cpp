@@ -118,6 +118,12 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
                 WinHttpSetOption(hReq, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, &ctx, sizeof(ctx));
             }
         }
+    } else {
+        // No client cert (TOFU enroll): the NAS requests-but-not-requires one
+        // (VerifyClientCertIfGiven); tell WinHTTP not to auto-select any, matching
+        // Go's default "send no client certificate" behavior.
+        WinHttpSetOption(hReq, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+                         WINHTTP_NO_CLIENT_CERT_CONTEXT, 0);
     }
 
     const wchar_t* headers = L"Content-Type: application/json\r\n";

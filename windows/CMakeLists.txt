@@ -23,6 +23,14 @@ target_include_directories(wrs_common PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/common
   ${CMAKE_CURRENT_SOURCE_DIR}/shared
 )
+
+# OpenSSL (libcrypto) for CSR/certificate generation.
+set(OPENSSL_ROOT "C:/Program Files/OpenSSL-Win64")
+if(EXISTS "${OPENSSL_ROOT}/include/openssl/evp.h")
+  target_include_directories(wrs_common PUBLIC ${OPENSSL_ROOT}/include)
+  target_link_libraries(wrs_common PUBLIC ${OPENSSL_ROOT}/lib/VC/x64/MD/libcrypto.lib)
+endif()
+
 target_link_libraries(wrs_common PUBLIC
   crypt32 bcrypt ncrypt winhttp ws2_32 secur32 advapi32 ole32 oleaut32 comsuppw
 )
@@ -44,3 +52,12 @@ target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32)
 
 add_executable(enroll_demo tools/enroll_demo.cpp)
 target_link_libraries(enroll_demo PRIVATE wrs_common)
+
+# Copy libcrypto DLL next to every executable.
+foreach(tgt WRSHostService WRSHostManager enroll_demo)
+  add_custom_command(TARGET ${tgt} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${OPENSSL_ROOT}/bin/libcrypto-3-x64.dll"
+      "$<TARGET_FILE_DIR:${tgt}>"
+  )
+endforeach()

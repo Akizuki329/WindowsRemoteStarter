@@ -4,148 +4,195 @@
 
 #include <windows.h>
 #include <wincrypt.h>
-#include <ws2tcpip.h>
-#include <comdef.h>
-#include <objbase.h>
+
+#include <openssl/evp.h>
+#include <openssl/ec.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#include <openssl/x509_vfy.h>
+#include <openssl/pem.h>
+#include <openssl/pkcs12.h>
+#include <openssl/err.h>
+
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "crypt32.lib")
-
-// CertEnroll COM type library (C:\Windows\System32\certEnroll.dll, registered).
-#import "certEnroll.dll" no_namespace named_guids
 
 namespace wrs::crypto {
 
 namespace {
 
-constexpr wchar_t kKeyProvider[] = L"Microsoft Software Key Storage Provider";
+// ---------------------------------------------------------------------------
+// minimal OpenSSL RAII wrappers
+// ---------------------------------------------------------------------------
+template <typename T, auto FreeFn>
+struct OsslPtr {
+    T* p = nullptr;
+    OsslPtr() = default;
+    explicit OsslPtr(T* v) : p(v) {}
+    ~OsslPtr() { if (p) FreeFn(p); }
+    T* get() const { return p; }
+    T** put() { return &p; }
+    T* operator->() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+    OsslPtr(const OsslPtr&) = delete;
+    OsslPtr& operator=(const OsslPtr&) = delete;
+};
 
-void EnsureCom() {
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    (void)hr; // S_OK / S_FALSE / RPC_E_CHANGED_MODE are all acceptable
+using EvpKeyPtr   = OsslPtr<EVP_PKEY, EVP_PKEY_free>;
+using X509ReqPtr  = OsslPtr<X509_REQ, X509_REQ_free>;
+using X509Ptr     = OsslPtr<X509, X509_free>;
+using X509StorePtr = OsslPtr<X509_STORE, X509_STORE_free>;
+using BioPtr      = OsslPtr<BIO, BIO_free>;
+using Pkcs12Ptr   = OsslPtr<PKCS12, PKCS12_free>;
+
+std::string OsslErr() {
+    unsigned long e = ERR_get_error();
+    char buf[256];
+    ERR_error_string_n(e, buf, sizeof(buf));
+    return buf;
 }
 
-std::string HrMsg(HRESULT hr) {
-    std::string s = WideToUtf8(_com_error(hr).ErrorMessage());
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), " (0x%08X)", static_cast<unsigned>(hr));
-    return s + buf;
+// Generate an ECDSA P-256 key pair.
+EVP_PKEY* GenerateEcKey() {
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
+    if (!ctx) return nullptr;
+    EVP_PKEY* key = nullptr;
+    if (EVP_PKEY_keygen_init(ctx) <= 0 ||
+        EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, NID_X9_62_prime256v1) <= 0 ||
+        EVP_PKEY_keygen(ctx, &key) <= 0) {
+        key = nullptr;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    return key;
 }
 
-bool Check(HRESULT hr, const char* what, std::string& err) {
-    if (SUCCEEDED(hr)) return true;
-    err = std::string(what) + " 失败: " + HrMsg(hr);
-    return false;
+// Build the SAN extension ("IP:a,IP:b,...") or nullptr when there are no IPs.
+X509_EXTENSION* BuildSanExtension(const std::vector<std::string>& ips) {
+    std::string conf;
+    for (size_t i = 0; i < ips.size(); ++i) {
+        std::string ip = Trim(ips[i]);
+        if (ip.empty()) continue;
+        if (!conf.empty()) conf += ",";
+        conf += "IP:" + ip;
+    }
+    if (conf.empty()) return nullptr;
+    return X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name, conf.c_str());
 }
 
-// Unique machine key-container name so Create() never collides with a previous key.
-// Keep it plain alphanumeric (no braces/hyphens) to avoid invalid container names.
-std::wstring NewContainerName() {
-    GUID g{};
-    if (SUCCEEDED(CoCreateGuid(&g))) {
-        wchar_t buf[40];
-        StringFromGUID2(g, buf, _countof(buf));
-        std::wstring clean;
-        for (const wchar_t* p = buf; *p; ++p) {
-            if (*p != L'{' && *p != L'}' && *p != L'-') clean += *p;
+std::string BioToString(BIO* bio) {
+    char* data = nullptr;
+    long len = BIO_get_mem_data(bio, &data);
+    return std::string(data, (size_t)len);
+}
+
+// Build a PKCS#10 CSR (CN=mac, IP SANs) and sign it; returns PEM.
+bool BuildCsr(const std::string& mac, const std::vector<std::string>& ips,
+              EVP_PKEY* pkey, std::string& csrPem, std::string& err) {
+    X509ReqPtr req(X509_REQ_new());
+    if (!req) { err = "创建 X509_REQ 失败"; return false; }
+
+    X509_REQ_set_version(req.get(), 0);
+
+    X509_NAME* subj = X509_REQ_get_subject_name(req.get());
+    if (X509_NAME_add_entry_by_txt(subj, "CN", MBSTRING_ASC,
+                                   (const unsigned char*)mac.c_str(), -1, -1, 0) != 1) {
+        err = "设置 CN 失败"; return false;
+    }
+
+    if (X509_REQ_set_pubkey(req.get(), pkey) != 1) { err = "设置公钥失败"; return false; }
+
+    X509_EXTENSION* san = BuildSanExtension(ips);
+    if (san) {
+        STACK_OF(X509_EXTENSION)* exts = sk_X509_EXTENSION_new_null();
+        if (exts) {
+            sk_X509_EXTENSION_push(exts, san);
+            X509_REQ_add_extensions(req.get(), exts);
+            sk_X509_EXTENSION_free(exts);
         }
-        return L"WRSHost" + clean;
+        X509_EXTENSION_free(san);
     }
-    return L"WRSHost" + std::to_wstring(GetTickCount64());
+
+    if (X509_REQ_sign(req.get(), pkey, EVP_sha256()) <= 0) { err = "CSR 签名失败: " + OsslErr(); return false; }
+
+    BioPtr bio(BIO_new(BIO_s_mem()));
+    if (!bio || PEM_write_bio_X509_REQ(bio.get(), req.get()) != 1) { err = "CSR 编码失败"; return false; }
+    csrPem = BioToString(bio.get());
+    return true;
 }
 
-// Create a fresh ECDSA P-256 key pair in the machine store; returns it open.
-bool CreateFreshKey(IX509PrivateKeyPtr& pKey, std::string& err) {
-    EnsureCom();
-    try {
-        HRESULT hr = pKey.CreateInstance(__uuidof(CX509PrivateKey));
-        if (FAILED(hr)) { err = "创建 IX509PrivateKey 失败: " + HrMsg(hr); return false; }
-
-        std::wstring container = NewContainerName();
-        pKey->put_ProviderName(_bstr_t(kKeyProvider));
-        pKey->put_ContainerName(_bstr_t(container.c_str()));
-        pKey->put_MachineContext(VARIANT_TRUE);
-        pKey->put_LegacyCsp(VARIANT_FALSE);
-        pKey->put_Silent(VARIANT_TRUE);
-        pKey->put_KeySpec(XCN_AT_SIGNATURE);
-        pKey->put_ExportPolicy(XCN_NCRYPT_ALLOW_EXPORT_NONE);
-        pKey->put_KeyUsage(XCN_NCRYPT_ALLOW_SIGNING_FLAG);
-
-        IObjectIdPtr pAlg;
-        hr = pAlg.CreateInstance(__uuidof(CObjectId));
-        if (SUCCEEDED(hr)) {
-            pAlg->InitializeFromAlgorithmName(XCN_CRYPT_PUBKEY_ALG_OID_GROUP_ID,
-                                              XCN_CRYPT_OID_INFO_PUBKEY_ANY,
-                                              AlgorithmFlagsNone, _bstr_t(L"ECDSA_P256"));
-            pKey->put_Algorithm(pAlg);
-        }
-
-        pKey->Create(); // throws _com_error on failure
-        return true;
-    } catch (const _com_error& e) {
-        err = "创建密钥对失败: " + HrMsg(e.Error());
-        return false;
-    }
+X509* PemToCert(const std::string& pem) {
+    BioPtr bio(BIO_new_mem_buf(pem.data(), (int)pem.size()));
+    return PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr);
 }
 
-std::vector<std::string> NonEmptyIps(const std::vector<std::string>& ips) {
-    std::vector<std::string> out;
-    for (const auto& ip : ips) {
-        std::string t = Trim(ip);
-        if (!t.empty()) out.push_back(t);
-    }
-    return out;
-}
-
-std::string WrapPem(const std::string& raw, const char* label) {
-    std::string body;
-    body.reserve(raw.size() + raw.size() / 64 + 2);
-    for (size_t i = 0; i < raw.size(); i += 64) {
-        if (i) body += '\n';
-        body += raw.substr(i, 64);
-    }
-    return std::string("-----BEGIN ") + label + "-----\n" + body +
-           "\n-----END " + label + "-----\n";
-}
-
-// Validate the issued certificate: signed by the supplied CA, currently valid, CN==mac.
+// Validate the issued cert: chains to the supplied CA and CN == mac.
 bool ValidateIssuedCert(const std::string& certPem, const std::string& caPem,
                         const std::string& mac, std::string& err) {
-    std::string certB64 = PemToBase64(certPem, "CERTIFICATE");
-    std::vector<uint8_t> certDer;
-    if (certB64.empty() || !Base64Decode(certB64, certDer)) { err = "证书 PEM 解析失败"; return false; }
-    PCCERT_CONTEXT cert = CertCreateCertificateContext(X509_ASN_ENCODING, certDer.data(), (DWORD)certDer.size());
-    if (!cert) { err = "创建证书上下文失败"; return false; }
+    X509Ptr cert(PemToCert(certPem));
+    if (!cert) { err = "证书 PEM 解析失败"; return false; }
+    X509Ptr ca(PemToCert(caPem));
+    if (!ca) { err = "CA PEM 解析失败"; return false; }
 
-    std::string caB64 = PemToBase64(caPem, "CERTIFICATE");
-    std::vector<uint8_t> caDer;
-    if (caB64.empty() || !Base64Decode(caB64, caDer)) { err = "CA PEM 解析失败"; return false; }
-    PCCERT_CONTEXT ca = CertCreateCertificateContext(X509_ASN_ENCODING, caDer.data(), (DWORD)caDer.size());
-    if (!ca) { CertFreeCertificateContext(cert); err = "创建 CA 上下文失败"; return false; }
+    X509StorePtr store(X509_STORE_new());
+    if (!store || X509_STORE_add_cert(store.get(), ca.get()) != 1) { err = "构建信任库失败"; return false; }
 
-    bool ok = true;
-    DWORD flags = 0;
-    if (!CertVerifySubjectCertificateContext(cert, ca, &flags)) {
-        err = "证书链校验失败（非本 CA 签发）";
-        ok = false;
-    } else if (CertVerifyTimeValidity(nullptr, cert->pCertInfo) != 0) {
-        err = "证书已过期或尚未生效";
-        ok = false;
-    } else {
-        wchar_t cn[256] = {};
-        CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, cn, _countof(cn));
-        if (_wcsicmp(cn, Utf8ToWide(mac).c_str()) != 0) {
-            err = "证书 CN 与 MAC 不一致: " + WideToUtf8(cn);
-            ok = false;
-        }
+    X509_STORE_CTX* vctx = X509_STORE_CTX_new();
+    if (!vctx) { err = "分配校验上下文失败"; return false; }
+    bool ok = false;
+    if (X509_STORE_CTX_init(vctx, store.get(), cert.get(), nullptr) == 1) {
+        X509_STORE_CTX_set_purpose(vctx, X509_PURPOSE_SSL_CLIENT);
+        ok = X509_verify_cert(vctx) == 1;
     }
-    CertFreeCertificateContext(cert);
-    CertFreeCertificateContext(ca);
-    return ok;
+    X509_STORE_CTX_free(vctx);
+    if (!ok) { err = "证书链校验失败: " + OsslErr(); return false; }
+
+    X509_NAME* subj = X509_get_subject_name(cert.get());
+    char cn[256] = {};
+    if (X509_NAME_get_text_by_NID(subj, NID_commonName, cn, sizeof(cn)) <= 0 ||
+        _stricmp(cn, mac.c_str()) != 0) {
+        err = "证书 CN 与 MAC 不一致: " + std::string(cn);
+        return false;
+    }
+    return true;
+}
+
+// Import the issued cert + private key into LocalMachine\My via a transient PFX.
+bool ImportCertWithKey(const std::string& certPem, EVP_PKEY* pkey, std::string& err) {
+    X509Ptr cert(PemToCert(certPem));
+    if (!cert) { err = "证书 PEM 解析失败"; return false; }
+
+    Pkcs12Ptr p12(PKCS12_create("WRS", "WRSHost", pkey, cert.get(), nullptr,
+                                0, 0, 0, 0, 0));
+    if (!p12) { err = "构建 PFX 失败: " + OsslErr(); return false; }
+
+    int len = i2d_PKCS12(p12.get(), nullptr);
+    if (len <= 0) { err = "PFX 编码失败"; return false; }
+    std::vector<BYTE> der((size_t)len);
+    BYTE* p = der.data();
+    i2d_PKCS12(p12.get(), &p);
+
+    CRYPT_DATA_BLOB blob{ (DWORD)der.size(), der.data() };
+    HCERTSTORE pfxStore = PFXImportCertStore(&blob, L"WRS", CRYPT_MACHINE_KEYSET);
+    SecureZeroMemory(der.data(), der.size());
+    if (!pfxStore) { err = "PFX 导入失败（错误 " + std::to_string(GetLastError()) + "）"; return false; }
+
+    HCERTSTORE my = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
+                                  CERT_SYSTEM_STORE_LOCAL_MACHINE, L"My");
+    if (!my) { CertCloseStore(pfxStore, 0); err = "打开 MY 存储失败"; return false; }
+
+    bool added = false;
+    PCCERT_CONTEXT c = nullptr;
+    while ((c = CertEnumCertificatesInStore(pfxStore, c)) != nullptr) {
+        if (CertAddCertificateContextToStore(my, c, CERT_STORE_ADD_REPLACE_EXISTING, nullptr))
+            added = true;
+    }
+    CertCloseStore(my, 0);
+    CertCloseStore(pfxStore, 0);
+    if (!added) { err = "证书写入 MY 存储失败"; return false; }
+    return true;
 }
 
 bool InstallCaToRoot(const std::string& caPem, std::string& err) {
@@ -228,91 +275,33 @@ bool HasPemBlock(const std::string& pem, const char* label) {
 }
 
 // ---------------------------------------------------------------------------
-// enrollment (key + CSR + install in one call; the key stays open throughout)
+// enrollment
 // ---------------------------------------------------------------------------
 bool EnrollAndInstall(const std::string& mac,
                       const std::vector<std::string>& ips,
                       EnrollSubmitFn submit,
                       std::string& err) {
-    EnsureCom();
-    try {
-        IX509PrivateKeyPtr pKey;
-        if (!CreateFreshKey(pKey, err)) return false;
+    // 1. Generate ECDSA P-256 key pair.
+    EvpKeyPtr pkey(GenerateEcKey());
+    if (!pkey) { err = "生成密钥对失败: " + OsslErr(); return false; }
 
-        IX509CertificateRequestPkcs10Ptr pCsr;
-        HRESULT hr = pCsr.CreateInstance(__uuidof(CX509CertificateRequestPkcs10));
-        if (!Check(hr, "创建 CSR 对象", err)) return false;
-        pCsr->InitializeFromPrivateKey(ContextMachine, pKey, L"");
+    // 2. Build + sign CSR.
+    std::string csrPem;
+    if (!BuildCsr(mac, ips, pkey.get(), csrPem, err)) return false;
 
-        // Subject CN = MAC.
-        IX500DistinguishedNamePtr pDn;
-        hr = pDn.CreateInstance(__uuidof(CX500DistinguishedName));
-        if (!Check(hr, "创建 IX500DistinguishedName", err)) return false;
-        std::wstring subject = L"CN=" + Utf8ToWide(mac);
-        pDn->Encode(_bstr_t(subject.c_str()), XCN_CERT_NAME_STR_COMMA_FLAG);
-        pCsr->put_Subject(pDn);
+    // 3. Submit (HTTP long-poll).
+    std::string certPem, caPem;
+    if (!submit(csrPem, certPem, caPem, err)) return false;
+    if (!HasPemBlock(certPem, "CERTIFICATE")) { err = "批准应答缺少证书"; return false; }
 
-        // IP SAN extension (optional; NAS falls back to the ips field when absent).
-        auto ipList = NonEmptyIps(ips);
-        if (!ipList.empty()) {
-            IX509ExtensionAlternativeNamesPtr pAlt;
-            hr = pAlt.CreateInstance(__uuidof(CX509ExtensionAlternativeNames));
-            if (Check(hr, "创建 IX509ExtensionAlternativeNames", err)) {
-                IAlternativeNamesPtr pNames;
-                hr = pNames.CreateInstance(__uuidof(CAlternativeNames));
-                if (Check(hr, "创建 IAlternativeNames", err)) {
-                    for (const auto& ip : ipList) {
-                        // IP SAN must be fed as raw bytes (base64), not a dotted string.
-                        unsigned char ipb[16];
-                        int iplen = 0;
-                        IN_ADDR a4{};
-                        IN6_ADDR a6{};
-                        if (InetPtonA(AF_INET, ip.c_str(), &a4) == 1) { memcpy(ipb, &a4, 4); iplen = 4; }
-                        else if (InetPtonA(AF_INET6, ip.c_str(), &a6) == 1) { memcpy(ipb, &a6, 16); iplen = 16; }
-                        if (iplen == 0) continue;
-                        IAlternativeNamePtr pName;
-                        if (FAILED(pName.CreateInstance(__uuidof(CAlternativeName)))) continue;
-                        std::string b64 = Base64Encode(ipb, iplen);
-                        pName->InitializeFromRawData(XCN_CERT_ALT_NAME_IP_ADDRESS, XCN_CRYPT_STRING_BASE64,
-                                                     _bstr_t(Utf8ToWide(b64).c_str()));
-                        pNames->Add(pName);
-                    }
-                    pAlt->InitializeEncode(pNames);
-                    IX509ExtensionsPtr exts;
-                    pCsr->get_X509Extensions(&exts);
-                    if (exts) exts->Add(pAlt);
-                }
-            }
-        }
+    // 4. Validate chain + CN.
+    if (!ValidateIssuedCert(certPem, caPem, mac, err)) return false;
 
-        // Encode CSR to PEM.
-        BSTR b64 = nullptr;
-        pCsr->get_RawData(XCN_CRYPT_STRING_BASE64, &b64);
-        std::string csrPem = WrapPem(WideToUtf8(b64 ? b64 : L""), "CERTIFICATE REQUEST");
-        if (b64) SysFreeString(b64);
+    // 5. Install CA + import cert/key into LocalMachine\My.
+    if (!caPem.empty()) InstallCaToRoot(caPem, err);
+    if (!ImportCertWithKey(certPem, pkey.get(), err)) return false;
 
-        // Submit (HTTP long-poll) — key + request objects stay alive here.
-        std::string certPem, caPem;
-        if (!submit(csrPem, certPem, caPem, err)) return false;
-        if (!HasPemBlock(certPem, "CERTIFICATE")) { err = "批准应答缺少证书"; return false; }
-        if (!ValidateIssuedCert(certPem, caPem, mac, err)) return false;
-
-        // Install CA first, then the host certificate bound to the open key.
-        if (!caPem.empty()) InstallCaToRoot(caPem, err);
-
-        IX509EnrollmentPtr pEnroll;
-        hr = pEnroll.CreateInstance(__uuidof(CX509Enrollment));
-        if (!Check(hr, "创建 IX509Enrollment", err)) return false;
-        pEnroll->InitializeFromRequest(pCsr);
-
-        std::wstring certB64w = Utf8ToWide(PemToBase64(certPem, "CERTIFICATE"));
-        pEnroll->InstallResponse((InstallResponseRestrictionFlags)(AllowNoOutstandingRequest | AllowUntrustedCertificate | AllowUntrustedRoot),
-                                 _bstr_t(certB64w.c_str()), XCN_CRYPT_STRING_BASE64, _bstr_t(L""));
-        return true;
-    } catch (const _com_error& e) {
-        err = "证书申请失败: " + HrMsg(e.Error());
-        return false;
-    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
