@@ -171,6 +171,17 @@ void PipeServer::Run() {
             if (!WriteFile(pipe, frame.data(), (DWORD)frame.size(), &written, nullptr))
                 Log(LogLevel::Warn, "pipe: 写入失败 (%d)", GetLastError());
             FlushFileBuffers(pipe);
+
+            // Wait for the CP's ACK (type 0x02) and zeroize immediately on receipt.
+            if (!blob.empty()) {
+                BYTE ack[frame::kHeaderSize];
+                DWORD got = 0;
+                if (ReadFile(pipe, ack, sizeof(ack), &got, nullptr) &&
+                    got >= 5 && ack[4] == (uint8_t)frame::Type::Ack) {
+                    holder_->Clear();
+                    Log(LogLevel::Info, "pipe: 收到 ACK，密码已销毁");
+                }
+            }
             DisconnectNamedPipe(pipe);
         }
         CloseHandle(pipe);
