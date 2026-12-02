@@ -1,0 +1,19 @@
+services:
+  wrs-nas:
+    build:
+      context: ./nas
+    image: wrs-nas:1.0
+    container_name: wrs-nas
+    restart: unless-stopped
+    ports:
+      - "8443:8443"      # HTTPS API + 前端（可改宿主机端口）
+      - "9:9/udp"        # WOL 魔术包发送
+    volumes:
+      - ./nas/config.yaml:/config/config.yaml:ro
+      - ./certs:/certs:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # 注意：运行镜像为 scratch（无 shell），如需容器健康检查，
+    # 请在宿主机上探测 https://<NAS>:8443/healthz 或改用 distroless 镜像。

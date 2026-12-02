@@ -1,0 +1,254 @@
+// Package api 提供 HTTPS REST 接口与前端静态页托管。
+// 主机侧接口使用 mTLS（客户端证书）认证身份；前端接口使用 Basic Auth。
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"wrs-nas/internal/ca"
+	"wrs-nas/internal/config"
+	"wrs-nas/internal/enrollment"
+	"wrs-nas/internal/passwordq"
+	"wrs-nas/internal/pusher"
+	"wrs-nas/internal/registry"
+)
+
+// 业务错误码（与设计文档 §9.2 对齐，新增 2006）。
+const (
+	codeHostNotFound = 2001
+	codeInvalidCert  = 2002 // 主机客户端证书缺失/无效
+	codePushFailed   = 2003
+	codeHostOffline  = 2004
+	codeBadParam     = 2005
+	codeNotEnrolled  = 2006 // 证书申请未获批准
+)
+
+// cmdResult 密码下发结果记录。
+type cmdResult struct {
+	CmdID  string    `json:"cmd_id"`
+	Result string    `json:"result"`
+	Time   time.Time `json:"time"`
+}
+
+// Server 聚合各依赖并暴露 HTTP 处理器。
+type Server struct {
+	cfg    *config.Config
+	reg    *registry.Registry
+	queue  *passwordq.Queue
+	caMgr  *ca.Manager
+	enroll *enrollment.Manager
+	pusher *pusher.Client
+	webFS  fs.FS
+
+	cmdMu  sync.Mutex
+	cmdLog map[string]cmdResult
+}
+
+// New 创建 API 服务实例。webFS 为前端静态资源，可为 nil。
+func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
+	caMgr *ca.Manager, enrollMgr *enrollment.Manager, pushCli *pusher.Client, webFS fs.FS) *Server {
+	if webFS == nil {
+		webFS = emptyFS{}
+	}
+	return &Server{
+		cfg:    cfg,
+		reg:    reg,
+		queue:  queue,
+		caMgr:  caMgr,
+		enroll: enrollMgr,
+		pusher: pushCli,
+		webFS:  webFS,
+		cmdLog: make(map[string]cmdResult),
+	}
+}
+
+// emptyFS 无前端资源时的兜底。
+type emptyFS struct{}
+
+func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
+
+// Handler 返回完整路由。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// 免认证：健康检查；主机证书申请（首次申请时主机尚无证书）
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("POST /api/v1/hosts/enroll", s.handleEnroll)
+
+	// 主机侧接口：mTLS 客户端证书认证（证书 CN = 主机 MAC）
+	mux.HandleFunc("POST /api/v1/hosts/register", s.handleRegister)
+	mux.HandleFunc("POST /api/v1/hosts/{mac}/heartbeat", s.handleHeartbeat)
+
+	// 前端管理接口：Basic Auth
+	mux.Handle("GET /api/v1/hosts", s.basicAuth(http.HandlerFunc(s.handleListHosts)))
+	mux.Handle("GET /api/v1/hosts/enrollments", s.basicAuth(http.HandlerFunc(s.handleListEnrollments)))
+	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/approve", s.basicAuth(http.HandlerFunc(s.handleApprove)))
+	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/reject", s.basicAuth(http.HandlerFunc(s.handleReject)))
+	mux.Handle("POST /api/v1/hosts/{mac}/wake", s.basicAuth(http.HandlerFunc(s.handleWake)))
+	mux.Handle("POST /api/v1/hosts/{mac}/password", s.basicAuth(http.HandlerFunc(s.handlePassword)))
+	mux.Handle("GET /api/v1/hosts/{mac}/status", s.basicAuth(http.HandlerFunc(s.handleStatus)))
+
+	// 前端静态页
+	mux.Handle("/", http.FileServerFS(s.webFS))
+
+	return s.logRequests(mux)
+}
+
+// Run 启动 HTTPS 服务并在 ctx 取消时优雅关闭。
+// TLS：服务器证书 + 可选客户端证书（前端/申请接口不要求，主机接口在 handler 内强制要求），
+// 客户端证书链验证到本服务持有的私有 CA。
+func (s *Server) Run(ctx context.Context) error {
+	cert, err := tls.LoadX509KeyPair(s.cfg.Server.TLSCert, s.cfg.Server.TLSKey)
+	if err != nil {
+		return fmt.Errorf("加载服务器证书失败: %w", err)
+	}
+	srv := &http.Server{
+		Addr:    s.cfg.Server.Listen,
+		Handler: s.Handler(),
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			ClientAuth:   tls.VerifyClientCertIfGiven,
+			ClientCAs:    s.caMgr.Pool(),
+			MinVersion:   tls.VersionTLS12,
+		},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("HTTPS 服务监听 %s（主机接口要求 mTLS 客户端证书）", s.cfg.Server.Listen)
+		errCh <- srv.ListenAndServeTLS("", "")
+	}()
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		log.Println("收到退出信号，优雅关闭…")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutCtx)
+	}
+}
+
+// requireHostCert 校验请求携带主机客户端证书，返回证书 CN（=主机 MAC）。
+// 证书链验证已由 TLS 层完成（VerifyClientCertIfGiven + ClientCAs）。
+func (s *Server) requireHostCert(r *http.Request) (string, error) {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return "", fmt.Errorf("缺少主机客户端证书")
+	}
+	cn := r.TLS.PeerCertificates[0].Subject.CommonName
+	if config.NormalizeMAC(cn) == "" {
+		return "", fmt.Errorf("客户端证书 CN 不是有效的主机标识")
+	}
+	return config.NormalizeMAC(cn), nil
+}
+
+// basicAuth 中间件：校验 Basic Auth（bcrypt 哈希比对）。
+func (s *Server) basicAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Basic realm="WRS"`)
+			writeErr(w, http.StatusUnauthorized, codeBadParam, "需要认证")
+			return
+		}
+		hash, exists := s.cfg.Auth.Users[user]
+		if !exists || bcrypt.CompareHashAndPassword([]byte(hash), []byte(pass)) != nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="WRS"`)
+			writeErr(w, http.StatusUnauthorized, codeBadParam, "用户名或密码错误")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// statusRecorder 记录响应状态码。
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if rec.status >= 400 {
+			log.Printf("%s %s -> %d", r.Method, r.URL.Path, rec.status)
+		}
+	})
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// NoteCmd 记录密码下发结果（供后台补发/过期任务回调）。
+func (s *Server) NoteCmd(cmdID, result, detail string) {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	s.cmdLog[cmdID] = cmdResult{CmdID: cmdID, Result: result, Time: time.Now()}
+	if detail != "" {
+		log.Printf("cmd %s -> %s (%s)", cmdID, result, detail)
+	}
+}
+
+// PruneCmdLog 清理超过 age 的结果记录。
+func (s *Server) PruneCmdLog(age time.Duration) {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	cutoff := time.Now().Add(-age)
+	for k, v := range s.cmdLog {
+		if v.Time.Before(cutoff) {
+			delete(s.cmdLog, k)
+		}
+	}
+}
+
+// writeJSON 输出 JSON 响应。
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeErr 输出统一错误响应。
+func writeErr(w http.ResponseWriter, status, code int, msg string) {
+	writeJSON(w, status, map[string]any{"ok": false, "code": code, "msg": msg})
+}
+
+// newCmdID 生成随机 UUID v4 字符串。
+func newCmdID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("cmd-%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// decodeBody 解析 JSON 请求体（限制大小 64KB）。
+func decodeBody(r *http.Request, v any) error {
+	body := http.MaxBytesReader(nil, r.Body, 64<<10)
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	return nil
+}

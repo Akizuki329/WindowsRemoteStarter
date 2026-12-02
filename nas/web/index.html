@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>远程开机助手</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>🖥️ 远程开机助手</h1>
+    <div class="header-right">
+      <span id="userInfo" class="muted"></span>
+      <button id="logoutBtn" class="btn btn-ghost" hidden>退出登录</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="loginCard" class="card login-card" hidden>
+      <h2>登录 NAS 服务</h2>
+      <form id="loginForm">
+        <label>用户名
+          <input id="loginUser" required autocomplete="username">
+        </label>
+        <label>密码
+          <input id="loginPass" type="password" required autocomplete="current-password">
+        </label>
+        <button class="btn btn-primary" type="submit">登录</button>
+      </form>
+      <p id="loginError" class="error" hidden></p>
+    </section>
+
+    <section id="mainSection" hidden>
+      <!-- 待审批主机（证书申请） -->
+      <section id="enrollCard" class="card" hidden>
+        <div class="toolbar">
+          <h2>🔐 待审批的主机（证书申请）</h2>
+          <span id="enrollState" class="badge">-</span>
+        </div>
+        <div id="enrollments"></div>
+      </section>
+
+      <!-- 手动亮机（主机未开机/未注册过时使用） -->
+      <section class="card">
+        <div class="toolbar">
+          <h2>⚡ 亮机</h2>
+        </div>
+        <form id="wakeForm" class="wake-form">
+          <input id="wakeMac" placeholder="目标主机 MAC 地址（如 AA:BB:CC:DD:EE:FF）" required>
+          <button class="btn btn-primary" type="submit">发送亮机命令</button>
+          <span id="wakeResult" class="pw-result"></span>
+        </form>
+      </section>
+
+      <!-- 主机列表 -->
+      <section>
+        <div class="toolbar">
+          <h2>主机列表</h2>
+          <span id="connState" class="badge">-</span>
+        </div>
+        <div id="hosts" class="hosts"></div>
+      </section>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

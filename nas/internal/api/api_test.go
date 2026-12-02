@@ -1,0 +1,202 @@
+package api
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"wrs-nas/internal/ca"
+	"wrs-nas/internal/config"
+	"wrs-nas/internal/enrollment"
+	"wrs-nas/internal/passwordq"
+	"wrs-nas/internal/pusher"
+	"wrs-nas/internal/registry"
+	"wrs-nas/internal/testutil"
+)
+
+const testMAC = "aa:bb:cc:dd:ee:ff"
+
+type testEnv struct {
+	srv    *httptest.Server
+	ca     *testutil.MiniCA
+	noCert *http.Client // 无客户端证书（前端/申请场景）
+	host   *http.Client // 带主机客户端证书（身份 = testMAC）
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	mini := testutil.NewMiniCA(t)
+	caMgr, err := ca.LoadBytes(mini.CertPEM, mini.KeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("admin-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.Auth.Users = map[string]string{"admin": string(hash)}
+	cfg.PasswordTTLS = 300
+	cfg.HeartbeatIntervalS = 60
+	cfg.HostTTLS = 120
+	cfg.WakeTimeoutS = 300
+	cfg.EnrollTimeoutS = 2
+	cfg.HostCertValidityS = 3600
+
+	nasCertPEM, nasKeyPEM := mini.SignHost(t, "nas-server", "127.0.0.1")
+	nasCert, err := tls.X509KeyPair(nasCertPEM, nasKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := registry.New()
+	queue := passwordq.New(time.Minute)
+	enrollMgr := enrollment.New()
+	pushCli := pusher.New(caMgr.Pool(), nasCert)
+	s := New(cfg, reg, queue, caMgr, enrollMgr, pushCli, nil)
+
+	serverCertPEM, serverKeyPEM := mini.SignServer(t, "wrs-nas")
+	serverCert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(s.Handler())
+	ts.TLS = &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientCAs:    caMgr.Pool(),
+		MinVersion:   tls.VersionTLS12,
+	}
+	ts.StartTLS()
+
+	noCert := ts.Client()
+
+	hostCertPEM, hostKeyPEM := mini.SignHost(t, testMAC, "127.0.0.1")
+	hostCert, err := tls.X509KeyPair(hostCertPEM, hostKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := ts.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.Certificates = []tls.Certificate{hostCert}
+	host := &http.Client{Transport: tr}
+
+	return &testEnv{srv: ts, ca: mini, noCert: noCert, host: host}
+}
+
+// doReq 发起请求，返回响应与原始 body。
+func doReq(t *testing.T, client *http.Client, method, path, user, pass string, body any) (*http.Response, []byte) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, path, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user != "" {
+		req.Header.Set("Authorization", "Basic "+
+			base64.StdEncoding.EncodeToString([]byte(user+":"+pass)))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, raw
+}
+
+func TestHealthzNoAuth(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/healthz", "", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz = %d", resp.StatusCode)
+	}
+}
+
+func TestListHostsUnauthorized(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts", "", "", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("未认证应 401，得到 %d", resp.StatusCode)
+	}
+}
+
+func TestRegisterWithoutCertRejected(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	resp, raw := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "",
+		map[string]any{"mac": testMAC})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("无证书注册应 403，得到 %d: %s", resp.StatusCode, raw)
+	}
+}
+
+func TestRegisterWithCertOK(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "",
+		map[string]any{
+			"mac":     testMAC,
+			"host":    map[string]any{"hostname": "PC1", "os": "Windows 11", "arch": "x64"},
+			"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888},
+		})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("注册 = %d", resp.StatusCode)
+	}
+
+	resp, raw := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts", "admin", "admin-pass", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("列表 = %d", resp.StatusCode)
+	}
+	var list struct {
+		Hosts []registry.HostView `json:"hosts"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Hosts) != 1 || list.Hosts[0].State != "online" || list.Hosts[0].MAC != testMAC {
+		t.Fatalf("主机列表不符: %+v", list.Hosts)
+	}
+}
+
+func TestRegisterMACMustMatchCert(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "",
+		map[string]any{"mac": "11:22:33:44:55:66"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("MAC 与证书不一致应 403，得到 %d", resp.StatusCode)
+	}
+}
+
+func TestHeartbeatFlow(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	regBody := map[string]any{"mac": testMAC,
+		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
+	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "", regBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("注册 = %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/"+testMAC+"/heartbeat", "", "",
+		map[string]any{"protocol": 1})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("心跳 = %d", resp.StatusCode)
+	}
+}

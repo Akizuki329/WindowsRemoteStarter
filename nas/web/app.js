@@ -1,0 +1,403 @@
+'use strict';
+
+// ==================== 认证 ====================
+const AUTH_KEY = 'wrs_auth';
+
+function getAuth() {
+  return sessionStorage.getItem(AUTH_KEY); // base64(user:pass)
+}
+
+function setAuth(user, pass) {
+  sessionStorage.setItem(AUTH_KEY, btoa(unescape(encodeURIComponent(user + ':' + pass))));
+}
+
+function clearAuth() {
+  sessionStorage.removeItem(AUTH_KEY);
+}
+
+function decodeAuthUser(auth) {
+  try {
+    return decodeURIComponent(escape(atob(auth))).split(':')[0];
+  } catch (_) {
+    return '';
+  }
+}
+
+// ==================== 请求封装 ====================
+async function api(path, options = {}) {
+  const headers = Object.assign({}, options.headers || {});
+  const auth = getAuth();
+  if (auth) headers['Authorization'] = 'Basic ' + auth;
+  if (options.body !== undefined && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const resp = await fetch(path, Object.assign({}, options, { headers }));
+  let data = null;
+  try { data = await resp.json(); } catch (_) { /* 无 JSON 响应体 */ }
+  if (resp.status === 401) {
+    clearAuth();
+    showLogin();
+    throw new Error('需要登录');
+  }
+  if (!resp.ok) {
+    throw new Error((data && data.msg) || ('HTTP ' + resp.status));
+  }
+  return data;
+}
+
+// ==================== UI 元素 ====================
+const loginCard = document.getElementById('loginCard');
+const loginForm = document.getElementById('loginForm');
+const loginError = document.getElementById('loginError');
+const mainSection = document.getElementById('mainSection');
+const hostsEl = document.getElementById('hosts');
+const connState = document.getElementById('connState');
+const userInfo = document.getElementById('userInfo');
+const logoutBtn = document.getElementById('logoutBtn');
+const enrollCard = document.getElementById('enrollCard');
+const enrollmentsEl = document.getElementById('enrollments');
+const wakeForm = document.getElementById('wakeForm');
+const wakeMacInput = document.getElementById('wakeMac');
+const wakeResult = document.getElementById('wakeResult');
+
+function showLogin() {
+  loginCard.hidden = false;
+  mainSection.hidden = true;
+  userInfo.textContent = '';
+  logoutBtn.hidden = true;
+  stopPolling();
+}
+
+function showMain(user) {
+  loginCard.hidden = true;
+  mainSection.hidden = false;
+  userInfo.textContent = '已登录：' + user;
+  logoutBtn.hidden = false;
+  startPolling();
+}
+
+// ==================== 轮询 ====================
+let pollTimer = null;
+let formState = null; // 重渲染时保留密码表单输入
+
+function startPolling() {
+  if (pollTimer) return;
+  refreshAll();
+  pollTimer = setInterval(refreshAll, 2000);
+}
+
+function stopPolling() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+async function refreshAll() {
+  await Promise.all([refreshHosts(), refreshEnrollments()]);
+}
+
+async function refreshHosts() {
+  try {
+    const data = await api('/api/v1/hosts');
+    connState.textContent = '已连接';
+    connState.className = 'badge ok';
+    renderHosts(data.hosts || []);
+  } catch (_) {
+    connState.textContent = '连接失败';
+    connState.className = 'badge err';
+  }
+}
+
+async function refreshEnrollments() {
+  try {
+    const data = await api('/api/v1/hosts/enrollments');
+    renderEnrollments(data.enrollments || []);
+  } catch (_) {
+    enrollCard.hidden = true;
+  }
+}
+
+// ==================== 审批面板 ====================
+function renderEnrollments(list) {
+  enrollmentsEl.innerHTML = '';
+  const pending = list.filter(e => e.state === 'pending');
+  if (pending.length === 0) {
+    enrollCard.hidden = true;
+    return;
+  }
+  enrollCard.hidden = false;
+  for (const e of pending) {
+    const row = document.createElement('div');
+    row.className = 'enroll-row';
+    row.innerHTML = `
+      <div class="enroll-info">
+        <div><strong>${escapeHtml(e.hostname || '未知主机')}</strong></div>
+        <div class="muted">MAC：<code>${escapeHtml(e.mac)}</code></div>
+        <div class="muted">申请时间：${new Date(e.created_at).toLocaleString()}</div>
+      </div>
+      <div class="enroll-actions">
+        <button class="btn btn-primary" data-approve="${escapeHtml(e.mac)}">批准</button>
+        <button class="btn btn-danger" data-reject="${escapeHtml(e.mac)}">拒绝</button>
+      </div>
+    `;
+    enrollmentsEl.appendChild(row);
+  }
+  enrollmentsEl.querySelectorAll('[data-approve]').forEach(btn => {
+    btn.onclick = () => approveEnrollment(btn.getAttribute('data-approve'), btn);
+  });
+  enrollmentsEl.querySelectorAll('[data-reject]').forEach(btn => {
+    btn.onclick = () => rejectEnrollment(btn.getAttribute('data-reject'), btn);
+  });
+}
+
+async function approveEnrollment(mac, btn) {
+  btn.disabled = true;
+  try {
+    await api(`/api/v1/hosts/enrollments/${encodeURIComponent(mac)}/approve`, { method: 'POST' });
+    await refreshEnrollments();
+  } catch (e) {
+    alert('批准失败：' + e.message);
+    btn.disabled = false;
+  }
+}
+
+async function rejectEnrollment(mac, btn) {
+  btn.disabled = true;
+  try {
+    await api(`/api/v1/hosts/enrollments/${encodeURIComponent(mac)}/reject`, { method: 'POST' });
+    await refreshEnrollments();
+  } catch (e) {
+    alert('拒绝失败：' + e.message);
+    btn.disabled = false;
+  }
+}
+
+// ==================== 手动亮机 ====================
+wakeForm.onsubmit = async ev => {
+  ev.preventDefault();
+  const mac = wakeMacInput.value.trim();
+  if (!mac) return;
+  wakeResult.textContent = '发送中…';
+  try {
+    await api(`/api/v1/hosts/${encodeURIComponent(mac)}/wake`, { method: 'POST', body: '{}' });
+    wakeResult.textContent = '✅ 亮机命令已发送';
+    wakeMacInput.value = '';
+    await refreshHosts();
+  } catch (e) {
+    wakeResult.textContent = '❌ ' + e.message;
+  }
+};
+
+// ==================== 渲染 ====================
+function stateText(s) {
+  return { online: '在线', offline: '离线', pending_online: '唤醒中' }[s] || s;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function captureFormState() {
+  const form = hostsEl.querySelector('[data-pwform]:not([hidden])');
+  if (!form) { formState = null; return; }
+  // 记录焦点位置，重建后可恢复光标
+  let focus = null;
+  const active = document.activeElement;
+  if (active && form.contains(active)) {
+    const selector = active.classList.contains('pw-user') ? '.pw-user'
+      : active.classList.contains('pw-pass') ? '.pw-pass' : null;
+    if (selector) {
+      focus = { selector, start: active.selectionStart || 0, end: active.selectionEnd || 0 };
+    }
+  }
+  formState = {
+    mac: form.getAttribute('data-pwform'),
+    user: form.querySelector('.pw-user').value,
+    pass: form.querySelector('.pw-pass').value,
+    result: form.querySelector('.pw-result').textContent,
+    focus,
+  };
+}
+
+function restoreFormState() {
+  if (!formState) return;
+  const form = hostsEl.querySelector(`[data-pwform="${formState.mac}"]`);
+  if (!form) return;
+  form.hidden = false;
+  form.querySelector('.pw-user').value = formState.user;
+  form.querySelector('.pw-pass').value = formState.pass;
+  form.querySelector('.pw-result').textContent = formState.result;
+  if (formState.focus) {
+    const el = form.querySelector(formState.focus.selector);
+    if (el) {
+      el.focus();
+      try { el.setSelectionRange(formState.focus.start, formState.focus.end); } catch (_) { /* 忽略 */ }
+    }
+  }
+}
+
+// 更新单张卡片的状态信息（不触碰密码输入表单）
+function updateHostCard(card, h) {
+  if (!h) return;
+  const dot = card.querySelector('.dot');
+  const badge = card.querySelector('.host-head .badge');
+  dot.className = 'dot ' + escapeHtml(h.state);
+  badge.className = 'badge ' + escapeHtml(h.state);
+  badge.textContent = stateText(h.state);
+  const ips = (h.ips || []).join(', ') || '-';
+  const lastSeen = h.last_seen ? new Date(h.last_seen).toLocaleString() : '-';
+  const eventType = h.last_event ? h.last_event.type : '-';
+  card.querySelector('.host-meta').innerHTML = `
+    <div>MAC：<code>${escapeHtml(h.mac)}</code></div>
+    <div>主机名：${escapeHtml(h.hostname || '-')}</div>
+    <div>系统：${escapeHtml(h.os || '-')}</div>
+    <div>IP：${escapeHtml(ips)}</div>
+    <div>最近活动：${escapeHtml(lastSeen)}</div>
+    <div class="muted">事件：${escapeHtml(eventType)}</div>
+  `;
+}
+
+function renderHosts(hosts) {
+  const currentCards = Array.from(hostsEl.querySelectorAll('.host-card'));
+  const currentMacs = currentCards.map(c => c.getAttribute('data-mac'));
+  const newMacs = hosts.map(h => h.mac);
+  const sameSet = currentMacs.length === newMacs.length &&
+    currentMacs.every(m => newMacs.includes(m));
+
+  // 主机集合没变：只局部更新状态，不重建 DOM（输入框不受影响）
+  if (sameSet) {
+    const byMac = new Map(hosts.map(h => [h.mac, h]));
+    for (const card of currentCards) {
+      updateHostCard(card, byMac.get(card.getAttribute('data-mac')));
+    }
+    return;
+  }
+
+  // 主机增删：全量重建（保留表单输入与光标）
+  captureFormState();
+  hostsEl.innerHTML = '';
+  for (const h of hosts) {
+    const card = document.createElement('div');
+    card.className = 'host-card';
+    card.setAttribute('data-mac', escapeHtml(h.mac));
+    card.innerHTML = `
+      <div class="host-head">
+        <span class="dot ${escapeHtml(h.state)}"></span>
+        <strong>${escapeHtml(h.name || h.mac)}</strong>
+        <span class="badge ${escapeHtml(h.state)}">${stateText(h.state)}</span>
+      </div>
+      <div class="host-meta"></div>
+      <div class="host-actions">
+        <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
+        <button class="btn" data-pw="${escapeHtml(h.mac)}">下发密码</button>
+      </div>
+      <form class="pw-form" data-pwform="${escapeHtml(h.mac)}" hidden>
+        <input class="pw-user" placeholder="用户名（必填）" autocomplete="username">
+        <input class="pw-pass" type="password" placeholder="密码" autocomplete="new-password">
+        <button class="btn btn-primary" type="submit">提交密码</button>
+        <span class="pw-result"></span>
+      </form>
+    `;
+    hostsEl.appendChild(card);
+  }
+  for (const card of hostsEl.querySelectorAll('.host-card')) {
+    const h = hosts.find(x => x.mac === card.getAttribute('data-mac'));
+    updateHostCard(card, h);
+  }
+  bindEvents();
+  restoreFormState();
+}
+
+function bindEvents() {
+  hostsEl.querySelectorAll('[data-wake]').forEach(btn => {
+    btn.onclick = () => wakeHost(btn.getAttribute('data-wake'), btn);
+  });
+  hostsEl.querySelectorAll('[data-pw]').forEach(btn => {
+    btn.onclick = () => {
+      const form = hostsEl.querySelector(`[data-pwform="${btn.getAttribute('data-pw')}"]`);
+      form.hidden = !form.hidden;
+      if (!form.hidden) form.querySelector('.pw-pass').focus();
+    };
+  });
+  hostsEl.querySelectorAll('[data-pwform]').forEach(form => {
+    form.onsubmit = ev => {
+      ev.preventDefault();
+      submitPassword(form.getAttribute('data-pwform'), form);
+    };
+  });
+}
+
+// ==================== 动作 ====================
+async function wakeHost(mac, btn) {
+  btn.disabled = true;
+  try {
+    await api(`/api/v1/hosts/${encodeURIComponent(mac)}/wake`, { method: 'POST', body: '{}' });
+    connState.textContent = '亮机命令已发送';
+    connState.className = 'badge ok';
+    await refreshHosts();
+  } catch (e) {
+    alert('亮机失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitPassword(mac, form) {
+  const user = form.querySelector('.pw-user').value.trim();
+  const pass = form.querySelector('.pw-pass').value;
+  const result = form.querySelector('.pw-result');
+  if (!user) { result.textContent = '⚠️ 请输入用户名'; return; }
+  if (!pass) { result.textContent = '⚠️ 请输入密码'; return; }
+  result.textContent = '发送中…';
+  try {
+    const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/password`, {
+      method: 'POST',
+      body: JSON.stringify({ username: user, password: pass }),
+    });
+    form.querySelector('.pw-pass').value = '';
+    if (data.delivery === 'delivered') {
+      result.textContent = `✅ 已下发（${data.cmd_id}）`;
+    } else if (data.delivery === 'queued') {
+      result.textContent = `⏳ 主机离线，已暂存待补发（有效期至 ${data.expire_at || '-'}）`;
+    } else {
+      result.textContent = '⚠️ ' + JSON.stringify(data);
+    }
+  } catch (e) {
+    result.textContent = '❌ ' + e.message;
+  }
+}
+
+// ==================== 登录/登出 ====================
+loginForm.onsubmit = async ev => {
+  ev.preventDefault();
+  const user = document.getElementById('loginUser').value.trim();
+  const pass = document.getElementById('loginPass').value;
+  loginError.hidden = true;
+  setAuth(user, pass);
+  try {
+    await api('/api/v1/hosts');
+    showMain(user);
+  } catch (e) {
+    clearAuth();
+    loginError.textContent = '登录失败：' + e.message;
+    loginError.hidden = false;
+  }
+};
+
+logoutBtn.onclick = () => {
+  clearAuth();
+  showLogin();
+};
+
+// ==================== 启动 ====================
+(async function boot() {
+  const auth = getAuth();
+  if (!auth) { showLogin(); return; }
+  try {
+    await api('/api/v1/hosts');
+    showMain(decodeAuthUser(auth));
+  } catch (_) {
+    showLogin();
+  }
+})();

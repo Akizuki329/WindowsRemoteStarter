@@ -1,0 +1,13 @@
+# WRS NAS 服务镜像（多阶段构建，最终 scratch 单二进制）
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/wrs-nas ./cmd/server
+
+FROM scratch
+COPY --from=build /out/wrs-nas /wrs-nas
+EXPOSE 8443
+EXPOSE 9/udp
+ENTRYPOINT ["/wrs-nas", "-config", "/config/config.yaml"]

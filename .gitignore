@@ -1,0 +1,17 @@
+# 证书与私钥（部署时用 scripts/gen-certs.sh 重新生成，切勿提交私钥）
+/certs/
+
+# 本地运行配置（含真实凭据哈希；模板见 nas/config.example.yaml）
+/nas/config.yaml
+
+# 联调模拟器生成的证书
+/nas/simhost-certs/
+
+# 构建产物与 IDE
+/cmake-build-debug/
+/.idea/
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db

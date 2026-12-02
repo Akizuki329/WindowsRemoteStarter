@@ -1,0 +1,143 @@
+package api
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"wrs-nas/internal/config"
+	"wrs-nas/internal/pusher"
+	"wrs-nas/internal/secure"
+)
+
+// handlePassword 密码下发：在线立即反向下发（mTLS）；离线/失败转暂存。
+func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		TTLS     int    `json:"ttl_s"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, codeBadParam, "请求体解析失败")
+		return
+	}
+	if body.Password == "" {
+		writeErr(w, http.StatusBadRequest, codeBadParam, "密码不能为空")
+		return
+	}
+	if body.Username == "" {
+		writeErr(w, http.StatusBadRequest, codeBadParam, "用户名不能为空（主机动态注册，无默认用户名）")
+		return
+	}
+	e := s.reg.Get(mac)
+	if e == nil {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+		return
+	}
+	cmdID := newCmdID()
+
+	// 主机在线：立即反向下发
+	if addr, ok := e.ListenAddr(); ok {
+		msg := pusher.PasswordMessage{
+			CmdID:    cmdID,
+			Username: body.Username,
+			Password: body.Password,
+			TS:       time.Now().Unix(),
+		}
+		status, err := s.pusher.SendPassword(addr, msg)
+		if err == nil && status == pusher.AckOK {
+			s.NoteCmd(cmdID, "ack_ok", mac)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "delivery": "delivered", "cmd_id": cmdID,
+			})
+			return
+		}
+		if err == nil {
+			// 主机已收到但处理失败
+			writeErr(w, http.StatusBadGateway, codePushFailed,
+				fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
+			return
+		}
+		log.Printf("下发密码到 %s (%s) 失败，转暂存: %v", mac, addr, err)
+	}
+
+	// 主机离线或连接失败：暂存等待补发
+	ttl := body.TTLS
+	if ttl <= 0 {
+		ttl = s.cfg.PasswordTTLS
+	}
+	p := s.queue.Set(mac, cmdID, body.Username, []byte(body.Password))
+	p.ExpireAt = time.Now().Add(time.Duration(ttl) * time.Second)
+	s.NoteCmd(cmdID, "queued", mac)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"delivery":  "queued",
+		"cmd_id":    cmdID,
+		"expire_at": p.ExpireAt.UTC().Format(time.RFC3339),
+	})
+}
+
+// handleStatus 查询密码下发结果。
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	cmdID := r.URL.Query().Get("cmd_id")
+	if cmdID == "" {
+		writeErr(w, http.StatusBadRequest, codeBadParam, "缺少 cmd_id")
+		return
+	}
+	s.cmdMu.Lock()
+	res, ok := s.cmdLog[cmdID]
+	s.cmdMu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "cmd_id": cmdID, "result": "not_found",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"cmd_id": cmdID,
+		"result": res.Result,
+		"time":   res.Time.UTC().Format(time.RFC3339),
+	})
+}
+
+// flushQueued 主机上线（报备/心跳）后取出暂存密码并补发。
+func (s *Server) flushQueued(mac string) {
+	p := s.queue.Take(mac)
+	if p == nil {
+		return
+	}
+	e := s.reg.Get(mac)
+	if e == nil {
+		s.NoteCmd(p.CmdID, "failed", "主机不存在")
+		secure.WipeBytes(p.Password)
+		return
+	}
+	addr, ok := e.ListenAddr()
+	if !ok {
+		// 仍无可用地址：放回队列
+		s.queue.Set(mac, p.CmdID, p.Username, p.Password)
+		return
+	}
+	defer secure.WipeBytes(p.Password)
+
+	msg := pusher.PasswordMessage{
+		CmdID:    p.CmdID,
+		Username: p.Username,
+		Password: string(p.Password),
+		TS:       time.Now().Unix(),
+	}
+	status, err := s.pusher.SendPassword(addr, msg)
+	if err != nil {
+		log.Printf("补发密码到 %s 失败: %v", mac, err)
+		s.NoteCmd(p.CmdID, "failed", err.Error())
+		return
+	}
+	if status != pusher.AckOK {
+		s.NoteCmd(p.CmdID, "failed", fmt.Sprintf("主机 ACK 状态码 %d", status))
+		return
+	}
+	s.NoteCmd(p.CmdID, "ack_ok", mac)
+}

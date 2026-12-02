@@ -1,0 +1,25 @@
+# WRS NAS 服务配置示例
+# 复制为 config.yaml 并按实际环境修改
+# 注意：主机信息不在此配置——主机开机后主动反向报备并驻留内存（见设计文档）
+
+server:
+  listen: ":8443"
+  tls_cert: "/certs/nas.crt"   # 运行 scripts/gen-certs.sh 生成
+  tls_key: "/certs/nas.key"
+
+ca:
+  # 私有 CA：用于审批签发主机证书 + mTLS 双向验证（gen-certs.sh 生成的 ca.crt/ca.key）
+  cert: "/certs/ca.crt"
+  key: "/certs/ca.key"
+
+auth:
+  users:
+    # 用 go run scripts/hashpw.go <用户名> 生成 bcrypt 哈希后替换下面的占位符
+    admin: "$2a$10$REPLACE_WITH_BCRYPT_HASH"
+
+enroll_timeout_s: 60         # 证书申请长连接等待审批的窗口（秒）
+host_cert_validity_s: 31536000  # 签发主机证书有效期（秒），默认 1 年
+wake_timeout_s: 300          # 亮机后等待报备的超时（秒）
+password_ttl_s: 300          # 暂存密码 TTL（秒）
+host_ttl_s: 120              # 主机心跳 TTL（秒）
+heartbeat_interval_s: 60     # 下发给主机的心跳间隔建议（秒）

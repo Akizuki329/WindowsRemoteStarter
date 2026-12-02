@@ -1,0 +1,250 @@
+// Package registry 维护 NAS 内存中的主机注册表。
+// 主机信息完全来自主机反向报备（开机后主动注册），动态建档、驻留内存，NAS 重启即清空。
+package registry
+
+import (
+	"errors"
+	"net"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"wrs-nas/internal/config"
+)
+
+// State 主机在线状态。
+type State string
+
+const (
+	// StatePendingOnline 已发送亮机命令，等待主机报备。
+	StatePendingOnline State = "pending_online"
+	// StateOnline 主机已报备且心跳正常。
+	StateOnline State = "online"
+	// StateOffline 主机离线。
+	StateOffline State = "offline"
+)
+
+// 注册校验错误。
+var (
+	ErrUnknownHost = errors.New("主机尚未报备")
+)
+
+// Event 主机最近一次状态事件。
+type Event struct {
+	Type string    `json:"type"`
+	Time time.Time `json:"time"`
+}
+
+// RegisterRequest 主机报备负载（全部来自主机注册请求）。
+type RegisterRequest struct {
+	Host    HostInfo    `json:"host"`
+	Network NetworkInfo `json:"network"`
+}
+
+// HostInfo 主机硬件/系统信息。
+type HostInfo struct {
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	CPU      string `json:"cpu"`
+	MemoryGB int    `json:"memory_gb"`
+}
+
+// NetworkInfo 主机网络信息。
+type NetworkInfo struct {
+	IPs        []string `json:"ips"`
+	ListenPort int      `json:"listen_port"`
+}
+
+// Entry 一台主机的运行时信息（全部来自报备）。
+type Entry struct {
+	mu         sync.RWMutex
+	MAC        string // 规范化 MAC（= 客户端证书 CN）
+	State      State
+	Hostname   string
+	OSInfo     string
+	IPs        []string
+	ListenPort int
+	LastSeen   time.Time
+	LastEvent  Event
+}
+
+// HostView 对外输出快照。
+type HostView struct {
+	MAC       string    `json:"mac"`
+	Name      string    `json:"name"` // 显示名 = 主机上报的 hostname
+	State     string    `json:"state"`
+	Hostname  string    `json:"hostname"`
+	OS        string    `json:"os"`
+	IPs       []string  `json:"ips"`
+	LastSeen  time.Time `json:"last_seen"`
+	LastEvent Event     `json:"last_event"`
+}
+
+// Registry 主机注册表（内存）。
+type Registry struct {
+	mu      sync.RWMutex
+	entries map[string]*Entry
+}
+
+// New 创建空注册表（主机由报备动态建档）。
+func New() *Registry {
+	return &Registry{entries: make(map[string]*Entry)}
+}
+
+// Get 按 MAC 查找条目。
+func (r *Registry) Get(mac string) *Entry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.entries[config.NormalizeMAC(mac)]
+}
+
+// Register 主机报备：首次见到动态建档，之后更新信息并置为在线。
+func (r *Registry) Register(mac string, req RegisterRequest) error {
+	mac = config.NormalizeMAC(mac)
+	r.mu.Lock()
+	e, ok := r.entries[mac]
+	if !ok {
+		e = &Entry{MAC: mac}
+		r.entries[mac] = e
+	}
+	r.mu.Unlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.Hostname = req.Host.Hostname
+	e.OSInfo = req.Host.OS
+	if req.Host.Arch != "" {
+		e.OSInfo += " " + req.Host.Arch
+	}
+	e.IPs = append([]string(nil), req.Network.IPs...)
+	e.ListenPort = req.Network.ListenPort
+	e.State = StateOnline
+	e.LastSeen = time.Now()
+	e.LastEvent = Event{Type: "registered", Time: e.LastSeen}
+	return nil
+}
+
+// Heartbeat 心跳：更新 LastSeen，非在线状态转在线。
+func (r *Registry) Heartbeat(mac string) error {
+	e := r.Get(mac)
+	if e == nil {
+		return ErrUnknownHost
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	if e.State != StateOnline {
+		e.State = StateOnline
+		e.LastEvent = Event{Type: "online", Time: now}
+	}
+	e.LastSeen = now
+	return nil
+}
+
+// SetPendingOnline 亮机命令发出后置为待机状态（MAC 未报备过也可标记，便于前端观察唤醒进度）。
+func (r *Registry) SetPendingOnline(mac string) error {
+	mac = config.NormalizeMAC(mac)
+	r.mu.Lock()
+	e, ok := r.entries[mac]
+	if !ok {
+		e = &Entry{MAC: mac}
+		r.entries[mac] = e
+	}
+	r.mu.Unlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.State = StatePendingOnline
+	e.LastSeen = time.Now()
+	e.LastEvent = Event{Type: "wake_sent", Time: e.LastSeen}
+	return nil
+}
+
+// SweepExpired 扫描维护：心跳超时置离线；亮机等待超时置离线。
+func (r *Registry) SweepExpired(hostTTL, wakeTimeout time.Duration, now time.Time) {
+	r.mu.RLock()
+	list := make([]*Entry, 0, len(r.entries))
+	for _, e := range r.entries {
+		list = append(list, e)
+	}
+	r.mu.RUnlock()
+
+	for _, e := range list {
+		e.mu.Lock()
+		switch e.State {
+		case StateOnline:
+			if now.Sub(e.LastSeen) > hostTTL {
+				e.State = StateOffline
+				e.LastEvent = Event{Type: "offline_timeout", Time: now}
+			}
+		case StatePendingOnline:
+			if now.Sub(e.LastSeen) > wakeTimeout {
+				e.State = StateOffline
+				e.LastEvent = Event{Type: "wake_timeout", Time: now}
+			}
+		}
+		e.mu.Unlock()
+	}
+}
+
+// View 生成主机列表快照（按 MAC 排序）。
+func (r *Registry) View() []HostView {
+	r.mu.RLock()
+	list := make([]*Entry, 0, len(r.entries))
+	for _, e := range r.entries {
+		list = append(list, e)
+	}
+	r.mu.RUnlock()
+
+	sort.Slice(list, func(i, j int) bool { return list[i].MAC < list[j].MAC })
+	out := make([]HostView, 0, len(list))
+	for _, e := range list {
+		out = append(out, e.Snapshot())
+	}
+	return out
+}
+
+// Online 是否在线。
+func (e *Entry) Online() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.State == StateOnline
+}
+
+// ListenAddr 返回反向下发地址（首个 IP:ListenPort）；非在线或无地址返回 false。
+func (e *Entry) ListenAddr() (string, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.State != StateOnline || len(e.IPs) == 0 || e.ListenPort <= 0 {
+		return "", false
+	}
+	return net.JoinHostPort(e.IPs[0], strconv.Itoa(e.ListenPort)), true
+}
+
+// LastIP 返回主机最近报备的首个 IP（用于 WOL 定向发送）。
+func (e *Entry) LastIP() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if len(e.IPs) == 0 {
+		return ""
+	}
+	return e.IPs[0]
+}
+
+// Snapshot 返回条目快照。
+func (e *Entry) Snapshot() HostView {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return HostView{
+		MAC:       e.MAC,
+		Name:      e.Hostname,
+		State:     string(e.State),
+		Hostname:  e.Hostname,
+		OS:        e.OSInfo,
+		IPs:       append([]string(nil), e.IPs...),
+		LastSeen:  e.LastSeen,
+		LastEvent: e.LastEvent,
+	}
+}
