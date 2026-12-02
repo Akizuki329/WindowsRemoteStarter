@@ -127,10 +127,9 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
     }
 
     const wchar_t* headers = L"Content-Type: application/json\r\n";
-    std::wstring bodyW = ToWide(jsonBody);
     BOOL sent = WinHttpSendRequest(hReq, headers, (DWORD)-1L,
-                                   (LPVOID)bodyW.data(), (DWORD)(bodyW.size() * sizeof(wchar_t)),
-                                   (DWORD)(bodyW.size() * sizeof(wchar_t)), 0);
+                                   (LPVOID)jsonBody.data(), (DWORD)jsonBody.size(),
+                                   (DWORD)jsonBody.size(), 0);
     if (!sent) {
         r.error = "WinHttpSendRequest 失败 (错误 " + std::to_string(GetLastError()) + ")";
         goto cleanup;
