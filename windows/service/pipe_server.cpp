@@ -47,10 +47,14 @@ void PasswordHolder::Clear() {
 }
 
 void PasswordHolder::OnPassword(const ReversePassword& p) {
-    // Encrypt immediately with DPAPI (LOCAL_MACHINE) so plaintext never lingers.
+    // Encrypt immediately with DPAPI (LOCAL_MACHINE); plaintext = "user\0password".
+    std::string plain = p.username;
+    plain.push_back('\0');
+    plain += p.password;
+
     DATA_BLOB in{};
-    in.pbData = (BYTE*)p.password.data();
-    in.cbData = (DWORD)p.password.size();
+    in.pbData = (BYTE*)plain.data();
+    in.cbData = (DWORD)plain.size();
 
     DATA_BLOB entropy{};
     const char* ent = "WRS-DPAPI-ENTROPY-v1";
@@ -60,9 +64,11 @@ void PasswordHolder::OnPassword(const ReversePassword& p) {
     DATA_BLOB out{};
     if (!CryptProtectData(&in, L"WRS", &entropy, nullptr, nullptr,
                           CRYPTPROTECT_LOCAL_MACHINE, &out) || !out.pbData) {
+        SecureZeroMemory(plain.data(), plain.size());
         Log(LogLevel::Error, "pipe: CryptProtectData 失败");
         return;
     }
+    SecureZeroMemory(plain.data(), plain.size());
 
     EnterCriticalSection(&cs_);
     if (!blob_.empty()) SecureZeroMemory(blob_.data(), blob_.size());
@@ -72,7 +78,8 @@ void PasswordHolder::OnPassword(const ReversePassword& p) {
     expiryTick_ = GetTickCount64() + (ULONGLONG)ttlSeconds_ * 1000;
     LeaveCriticalSection(&cs_);
 
-    Log(LogLevel::Info, "pipe: 已驻留密码 (cmd=%s, ttl=%ds)", p.cmd_id.c_str(), ttlSeconds_);
+    Log(LogLevel::Info, "pipe: 已驻留密码 (cmd=%s, user=%s, ttl=%ds)",
+        p.cmd_id.c_str(), p.username.c_str(), ttlSeconds_);
 }
 
 void PasswordHolder::ExpireIfNeeded() {

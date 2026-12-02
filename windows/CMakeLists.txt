@@ -53,6 +53,23 @@ target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32)
 add_executable(enroll_demo tools/enroll_demo.cpp)
 target_link_libraries(enroll_demo PRIVATE wrs_common)
 
+# Credential provider (auto-login) COM DLL. Deliberately minimal: no OpenSSL/common
+# dependencies, since it is loaded by LogonUI.exe.
+add_library(WRSProvider SHARED
+  credential-provider/dllmain.cpp
+  credential-provider/provider.cpp
+  credential-provider/credential.cpp
+  credential-provider/pipe_client.cpp
+  credential-provider/WRSProvider.def
+)
+target_include_directories(WRSProvider PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/common
+  ${CMAKE_CURRENT_SOURCE_DIR}/shared
+  ${CMAKE_CURRENT_SOURCE_DIR}/credential-provider
+)
+target_link_libraries(WRSProvider PRIVATE crypt32 credui advapi32 ole32)
+
 # Copy libcrypto DLL next to every executable.
 foreach(tgt WRSHostService WRSHostManager enroll_demo)
   add_custom_command(TARGET ${tgt} POST_BUILD

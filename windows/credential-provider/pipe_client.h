@@ -1,0 +1,36 @@
+// WRS — CP-side named-pipe client + shared credential state.
+#pragma once
+
+#include <windows.h>
+#include <string>
+
+namespace wrs::cp {
+
+// Shared credential state, populated by the pipe-client thread and read by the
+// COM credential object.
+struct CredentialState {
+    mutable CRITICAL_SECTION cs{};
+    HANDLE readyEvent = nullptr;   // signaled once a password is available
+    std::wstring username;
+    std::wstring password;
+    bool hasPassword = false;
+
+    void Init();
+    void Destroy();
+    void Set(const std::wstring& user, const std::wstring& pass);
+    bool Get(std::wstring& user, std::wstring& pass) const;
+};
+
+// Global singleton (the COM objects and the pipe thread all use it).
+CredentialState& State();
+
+// Blocking pipe-client worker: connect to \\.\pipe\WRS\Password, read the DPAPI
+// blob frame, decrypt into username+password, and ACK so the service zeroizes.
+// Retries until `stopEvent` is signaled. Runs on a background thread.
+void PipeClientLoop(HANDLE stopEvent);
+
+// One-shot synchronous read (bounded by `timeoutMs`): connect, read, decrypt, ACK.
+// Returns true if a password was obtained (stored into State()).
+bool ReadPasswordOnce(DWORD timeoutMs);
+
+} // namespace wrs::cp
