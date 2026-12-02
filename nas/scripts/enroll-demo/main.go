@@ -118,6 +118,7 @@ func enroll(nas, mac string) (certPEM, keyPEM, caPEM []byte) {
 			"csr_pem":  string(csrPEM),
 			"ips":      []string{localIP},
 		})
+		reqStart := time.Now()
 		resp, err := client.Post(nas+"/api/v1/hosts/enroll",
 			"application/json", strings.NewReader(string(body)))
 		if err != nil {
@@ -138,6 +139,9 @@ func enroll(nas, mac string) (certPEM, keyPEM, caPEM []byte) {
 		switch {
 		case resp.StatusCode == http.StatusOK && out.CertPEM != "":
 			certPEM, caPEM = []byte(out.CertPEM), []byte(out.CAPEM)
+			if attempt == 1 && time.Since(reqStart) < time.Second {
+				log.Println("ℹ️ 未经历审批等待：该 MAC 此前已获批准（审批记录仍在 NAS 内存中），幂等直接返回了已签发证书")
+			}
 
 		case resp.StatusCode == http.StatusAccepted:
 			log.Printf("第 %d 次：申请待审批。请打开网页 %s 登录后，在「待审批主机」面板点【批准】（3s 后自动重试）",
