@@ -11,6 +11,7 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    SetConsoleOutputCP(CP_UTF8);
     std::string nasUrl = (argc > 1) ? argv[1] : "https://192.168.1.220:8443";
     std::string mac = wrs::GetPrimaryMacAddress();
     auto ips = wrs::GetLocalIPv4s();
