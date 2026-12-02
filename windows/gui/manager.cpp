@@ -154,9 +154,9 @@ bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::s
     std::string cerr;
     bool ok = crypto::EnrollAndInstall(mac, ips,
         [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& serr) {
-            // Retry the long-poll a few times to give the admin time to approve.
-            for (int attempt = 1; attempt <= 4; ++attempt) {
-                auto o = http::Enroll(nasUrl, mac, GetHostname(), csr, ips, 30000);
+            // Long-poll with the SAME CSR until approved/rejected (mirrors enroll-demo).
+            for (int attempt = 1; ; ++attempt) {
+                auto o = http::Enroll(nasUrl, mac, GetHostname(), csr, ips, wrs::kEnrollTimeoutMs);
                 if (o.approved) {
                     certPem = o.certPem;
                     caPem = o.caPem;
@@ -165,9 +165,8 @@ bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::s
                 }
                 if (o.rejected) { serr = "证书申请被拒绝: " + o.msg; return false; }
                 log(L"第 " + std::to_wstring(attempt) + L" 次：等待审批中 ...");
+                Sleep(3000);
             }
-            serr = "等待审批超时，请在 NAS 前端批准后重试";
-            return false;
         }, cerr);
 
     if (ok) {

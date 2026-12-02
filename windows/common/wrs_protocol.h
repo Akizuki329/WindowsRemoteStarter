@@ -8,6 +8,7 @@ namespace wrs {
 constexpr int    kProtocolVersion        = 1;
 constexpr int    kDefaultListenPort      = 15888;
 constexpr int    kEnrollRetrySeconds     = 3;
+constexpr int    kEnrollTimeoutMs        = 120000; // long-poll window > NAS enroll_timeout_s(60s)
 constexpr int    kRegisterRetrySeconds   = 3;
 constexpr int    kHeartbeatIntervalSec   = 60;
 constexpr int    kHeartbeatFailThreshold = 2;   // consecutive failures -> back to registering

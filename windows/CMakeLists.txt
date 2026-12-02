@@ -41,3 +41,6 @@ add_executable(WRSHostManager WIN32
   gui/resources.rc
 )
 target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32)
+
+add_executable(enroll_demo tools/enroll_demo.cpp)
+target_link_libraries(enroll_demo PRIVATE wrs_common)

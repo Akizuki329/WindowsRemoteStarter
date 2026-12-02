@@ -81,11 +81,17 @@ void RunServiceWorker(HANDLE stopEvent) {
             std::string err;
             bool ok = crypto::EnrollAndInstall(mac, ips,
                 [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& serr) {
-                    auto o = http::Enroll(cfg.nas_url, mac, GetHostname(), csr, ips,
-                                          cfg.enroll_retry_s * 1000 + 30000);
-                    if (o.approved) { certPem = o.certPem; caPem = o.caPem; return true; }
-                    serr = o.rejected ? ("证书申请被拒绝: " + o.msg) : ("等待审批: " + o.msg);
-                    return false;
+                    // Long-poll with the SAME CSR until approved/rejected/stopped.
+                    for (int attempt = 1; ; ++attempt) {
+                        auto o = http::Enroll(cfg.nas_url, mac, GetHostname(), csr, ips, kEnrollTimeoutMs);
+                        if (o.approved) { certPem = o.certPem; caPem = o.caPem; return true; }
+                        if (o.rejected) { serr = "证书申请被拒绝: " + o.msg; return false; }
+                        Log(LogLevel::Info, "等待审批(第 %d 次): %s", attempt, o.msg.c_str());
+                        if (WaitForSingleObject(stopEvent, (DWORD)cfg.enroll_retry_s * 1000) == WAIT_OBJECT_0) {
+                            serr = "服务停止";
+                            return false;
+                        }
+                    }
                 }, err);
             if (ok) {
                 thumbprint.clear();

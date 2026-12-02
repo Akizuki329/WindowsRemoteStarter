@@ -4,9 +4,11 @@
 
 #include <windows.h>
 #include <wincrypt.h>
+#include <ws2tcpip.h>
 #include <comdef.h>
 #include <objbase.h>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #pragma comment(lib, "ole32.lib")
@@ -41,14 +43,19 @@ bool Check(HRESULT hr, const char* what, std::string& err) {
 }
 
 // Unique machine key-container name so Create() never collides with a previous key.
+// Keep it plain alphanumeric (no braces/hyphens) to avoid invalid container names.
 std::wstring NewContainerName() {
     GUID g{};
     if (SUCCEEDED(CoCreateGuid(&g))) {
         wchar_t buf[40];
         StringFromGUID2(g, buf, _countof(buf));
-        return std::wstring(L"WRSHost-") + buf;
+        std::wstring clean;
+        for (const wchar_t* p = buf; *p; ++p) {
+            if (*p != L'{' && *p != L'}' && *p != L'-') clean += *p;
+        }
+        return L"WRSHost" + clean;
     }
-    return L"WRSHost-" + std::to_wstring(GetTickCount64());
+    return L"WRSHost" + std::to_wstring(GetTickCount64());
 }
 
 // Create a fresh ECDSA P-256 key pair in the machine store; returns it open.
@@ -103,6 +110,42 @@ std::string WrapPem(const std::string& raw, const char* label) {
     }
     return std::string("-----BEGIN ") + label + "-----\n" + body +
            "\n-----END " + label + "-----\n";
+}
+
+// Validate the issued certificate: signed by the supplied CA, currently valid, CN==mac.
+bool ValidateIssuedCert(const std::string& certPem, const std::string& caPem,
+                        const std::string& mac, std::string& err) {
+    std::string certB64 = PemToBase64(certPem, "CERTIFICATE");
+    std::vector<uint8_t> certDer;
+    if (certB64.empty() || !Base64Decode(certB64, certDer)) { err = "证书 PEM 解析失败"; return false; }
+    PCCERT_CONTEXT cert = CertCreateCertificateContext(X509_ASN_ENCODING, certDer.data(), (DWORD)certDer.size());
+    if (!cert) { err = "创建证书上下文失败"; return false; }
+
+    std::string caB64 = PemToBase64(caPem, "CERTIFICATE");
+    std::vector<uint8_t> caDer;
+    if (caB64.empty() || !Base64Decode(caB64, caDer)) { err = "CA PEM 解析失败"; return false; }
+    PCCERT_CONTEXT ca = CertCreateCertificateContext(X509_ASN_ENCODING, caDer.data(), (DWORD)caDer.size());
+    if (!ca) { CertFreeCertificateContext(cert); err = "创建 CA 上下文失败"; return false; }
+
+    bool ok = true;
+    DWORD flags = 0;
+    if (!CertVerifySubjectCertificateContext(cert, ca, &flags)) {
+        err = "证书链校验失败（非本 CA 签发）";
+        ok = false;
+    } else if (CertVerifyTimeValidity(nullptr, cert->pCertInfo) != 0) {
+        err = "证书已过期或尚未生效";
+        ok = false;
+    } else {
+        wchar_t cn[256] = {};
+        CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, cn, _countof(cn));
+        if (_wcsicmp(cn, Utf8ToWide(mac).c_str()) != 0) {
+            err = "证书 CN 与 MAC 不一致: " + WideToUtf8(cn);
+            ok = false;
+        }
+    }
+    CertFreeCertificateContext(cert);
+    CertFreeCertificateContext(ca);
+    return ok;
 }
 
 bool InstallCaToRoot(const std::string& caPem, std::string& err) {
@@ -219,10 +262,19 @@ bool EnrollAndInstall(const std::string& mac,
                 hr = pNames.CreateInstance(__uuidof(CAlternativeNames));
                 if (Check(hr, "创建 IAlternativeNames", err)) {
                     for (const auto& ip : ipList) {
+                        // IP SAN must be fed as raw bytes (base64), not a dotted string.
+                        unsigned char ipb[16];
+                        int iplen = 0;
+                        IN_ADDR a4{};
+                        IN6_ADDR a6{};
+                        if (InetPtonA(AF_INET, ip.c_str(), &a4) == 1) { memcpy(ipb, &a4, 4); iplen = 4; }
+                        else if (InetPtonA(AF_INET6, ip.c_str(), &a6) == 1) { memcpy(ipb, &a6, 16); iplen = 16; }
+                        if (iplen == 0) continue;
                         IAlternativeNamePtr pName;
                         if (FAILED(pName.CreateInstance(__uuidof(CAlternativeName)))) continue;
-                        std::wstring wip = Utf8ToWide(ip);
-                        pName->InitializeFromString(XCN_CERT_ALT_NAME_IP_ADDRESS, _bstr_t(wip.c_str()));
+                        std::string b64 = Base64Encode(ipb, iplen);
+                        pName->InitializeFromRawData(XCN_CERT_ALT_NAME_IP_ADDRESS, XCN_CRYPT_STRING_BASE64,
+                                                     _bstr_t(Utf8ToWide(b64).c_str()));
                         pNames->Add(pName);
                     }
                     pAlt->InitializeEncode(pNames);
@@ -243,6 +295,7 @@ bool EnrollAndInstall(const std::string& mac,
         std::string certPem, caPem;
         if (!submit(csrPem, certPem, caPem, err)) return false;
         if (!HasPemBlock(certPem, "CERTIFICATE")) { err = "批准应答缺少证书"; return false; }
+        if (!ValidateIssuedCert(certPem, caPem, mac, err)) return false;
 
         // Install CA first, then the host certificate bound to the open key.
         if (!caPem.empty()) InstallCaToRoot(caPem, err);
