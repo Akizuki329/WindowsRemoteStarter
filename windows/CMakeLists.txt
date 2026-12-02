@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.20)
+project(WRSWindows CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+  add_compile_options(/utf-8 /W3 /EHsc)
+endif()
+
+add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+
+add_library(wrs_common STATIC
+  common/wrs_util.cpp
+  common/wrs_json.cpp
+  common/wrs_config.cpp
+  common/wrs_crypto.cpp
+  common/wrs_http.cpp
+)
+target_include_directories(wrs_common PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/common
+  ${CMAKE_CURRENT_SOURCE_DIR}/shared
+)
+target_link_libraries(wrs_common PUBLIC
+  crypt32 bcrypt ncrypt winhttp ws2_32 secur32 advapi32 ole32 oleaut32 comsuppw
+)
+
+add_executable(WRSHostService
+  service/main.cpp
+  service/wrs_service.cpp
+  service/listener.cpp
+  service/pipe_server.cpp
+)
+target_link_libraries(WRSHostService PRIVATE wrs_common)
+
+add_executable(WRSHostManager WIN32
+  gui/main.cpp
+  gui/manager.cpp
+  gui/resources.rc
+)
+target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32)

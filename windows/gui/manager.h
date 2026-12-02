@@ -1,0 +1,27 @@
+// WRS — GUI support: service management + one-shot key enrollment.
+#pragma once
+
+#include <functional>
+#include <string>
+
+namespace wrs::manager {
+
+using LogFn = std::function<void(const std::wstring&)>;
+
+// Service control (require elevation).
+bool RegisterService(std::string& err);
+bool UnregisterService(std::string& err);
+bool StartWrsService(std::string& err);
+bool StopWrsService(std::string& err);
+
+// "running" | "stopped" | "not_installed" | "unknown"
+std::string ServiceState();
+
+// Resolve WRSHostService.exe (same dir as this exe, then Program Files\WRS).
+std::wstring ServiceExePath();
+
+// One-shot enrollment: generate key+CSR, submit, poll for approval, install cert.
+// Returns true once the certificate is installed; err carries the reason otherwise.
+bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::string& err);
+
+} // namespace wrs::manager

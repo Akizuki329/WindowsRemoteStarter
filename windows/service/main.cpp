@@ -1,0 +1,81 @@
+// WRS — Windows service entry point (ServiceMain / CtrlHandler / SCM dispatch).
+#include "wrs_service.h"
+#include "wrs_util.h"
+#include "wrs_protocol.h"
+
+#include <windows.h>
+
+namespace {
+
+SERVICE_STATUS_HANDLE g_StatusHandle = nullptr;
+SERVICE_STATUS g_Status{};
+HANDLE g_StopEvent = nullptr;
+
+void ReportStatus(DWORD state, DWORD exitCode = NO_ERROR, DWORD waitHint = 0) {
+    static DWORD checkpoint = 1;
+    g_Status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    g_Status.dwCurrentState = state;
+    g_Status.dwWin32ExitCode = exitCode;
+    g_Status.dwServiceSpecificExitCode = 0;
+    g_Status.dwCheckPoint =
+        (state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING) ? checkpoint++ : 0;
+    g_Status.dwWaitHint = waitHint;
+    g_Status.dwControlsAccepted =
+        (state == SERVICE_RUNNING) ? (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN) : 0;
+    SetServiceStatus(g_StatusHandle, &g_Status);
+}
+
+DWORD WINAPI CtrlHandler(DWORD ctrl, DWORD, LPVOID, LPVOID) {
+    switch (ctrl) {
+    case SERVICE_CONTROL_STOP:
+    case SERVICE_CONTROL_SHUTDOWN:
+        ReportStatus(SERVICE_STOP_PENDING, NO_ERROR, 3000);
+        if (g_StopEvent) SetEvent(g_StopEvent);
+        return NO_ERROR;
+    default:
+        return NO_ERROR;
+    }
+}
+
+VOID WINAPI ServiceMain(DWORD, LPWSTR*) {
+    g_StatusHandle = RegisterServiceCtrlHandlerExW(wrs::kServiceName, CtrlHandler, nullptr);
+    if (!g_StatusHandle) return;
+
+    g_StopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ReportStatus(SERVICE_START_PENDING, NO_ERROR, 3000);
+
+    wrs::SetLogFile(wrs::GetServiceLogPath());
+    wrs::Log(wrs::LogLevel::Info, "WRSHostService 启动");
+
+    ReportStatus(SERVICE_RUNNING);
+    wrs::RunServiceWorker(g_StopEvent);
+
+    ReportStatus(SERVICE_STOPPED);
+    CloseHandle(g_StopEvent);
+    g_StopEvent = nullptr;
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t* argv[]) {
+    // Optional debug switch: "WRSHostService.exe console" runs in the foreground.
+    if (argc > 1 && wcscmp(argv[1], L"console") == 0) {
+        wrs::SetLogFile(wrs::GetServiceLogPath());
+        wrs::Log(wrs::LogLevel::Info, "WRSHostService (console) 启动");
+        g_StopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        wrs::RunServiceWorker(g_StopEvent);
+        return 0;
+    }
+
+    SERVICE_TABLE_ENTRYW table[] = {
+        { const_cast<LPWSTR>(wrs::kServiceName), ServiceMain },
+        { nullptr, nullptr }
+    };
+    if (!StartServiceCtrlDispatcherW(table)) {
+        // Not launched by SCM — fall back to foreground (handy for debugging).
+        wrs::SetLogFile(wrs::GetServiceLogPath());
+        g_StopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        wrs::RunServiceWorker(g_StopEvent);
+    }
+    return 0;
+}
