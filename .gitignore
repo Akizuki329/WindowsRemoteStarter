@@ -10,6 +10,7 @@
 
 # 构建产物与 IDE
 /cmake-build-debug/
+/windows/build/
 /.idea/
 *.log
 
