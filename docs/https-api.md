@@ -14,14 +14,14 @@
 
 | 接口类别 | 认证方式 |
 |---|---|
-| 前端管理接口 | HTTP Basic Auth：`Authorization: Basic base64(user:password)`，凭据以 bcrypt 哈希存于 NAS `config.yaml` 的 `auth.users` |
+| 前端管理接口 | HTTP Basic Auth：`Authorization: Basic base64(user:password)`，凭据以 bcrypt 哈希存于 NAS 配置（`config.yaml` 的 `auth.users`，或由 `WRS_ADMIN_PASSWORD` 在启动时生成） |
 | 主机侧接口（报备/心跳） | **mTLS 客户端证书**：证书须由 NAS 私有 CA 签发（经审批下发），证书 CN = 主机 MAC，即主机身份 |
 | 证书申请接口（enroll） | 免认证（首次申请时主机尚无证书，TOFU 场景） |
 | 健康检查 | 无认证 |
 
 - 管理接口认证失败：`401` + `WWW-Authenticate: Basic realm="WRS"`。
 - 主机接口证书缺失/无效：TLS 层或 handler 返回 `403` + 错误码 `2002`。
-- NAS 对主机证书的信任锚：`config.yaml` 中 `ca.cert`/`ca.key` 对应的私有 CA（`gen-certs.sh` 生成）。
+- NAS 对主机证书的信任锚：`config.yaml` 中 `ca.cert`/`ca.key` 对应的私有 CA（`gen-certs.sh` 或容器首次启动自动生成）。
 
 ## 2. 证书申请（主机首次开机）
 

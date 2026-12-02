@@ -650,6 +650,14 @@ sequenceDiagram
 
 ### 12.1 NAS 私有 CA 与服务器证书（一次）
 
+容器首次启动时可以自动生成（默认行为，无需宿主机工具链）：
+
+- `WRS_AUTO_CERTS=true`：CA 或服务器证书缺失时自动生成到 `WRS_CERT_DIR`（默认 `/certs`）。
+- SAN 由 `WRS_NAS_IP`（IP，逗号分隔）与 `WRS_NAS_HOST`（DNS，逗号分隔）决定，务必填写浏览器/主机实际使用的 NAS 地址。
+- 已有有效证书不会被覆盖；本 CA 签发但 SAN 不覆盖当前地址或与 CA 不匹配时只重新签发服务器证书，CA 保持不变；非本 CA 签发的外部证书（如 Let's Encrypt）原样保留。
+
+也可以手工生成（等价，便于离线保管 CA）：
+
 ```bash
 # 生成私有 CA + NAS 服务器证书（SAN 含域名与多个 IP）
 # 第三个参数为逗号分隔的 IP 列表，务必包含 NAS 局域网 IP
@@ -672,14 +680,22 @@ services:
     ports:
       - "8443:8443"
       - "9:9/udp"          # WOL 发送需要
+    environment:
+      WRS_CERT_DIR: /certs
+      WRS_AUTO_CERTS: "true"
+      WRS_NAS_IP: "192.168.3.201"
+      WRS_NAS_HOST: "nas.local"
+      WRS_ADMIN_USER: "admin"
+      WRS_ADMIN_PASSWORD: "换成你的密码"   # 启动时 bcrypt 哈希，不落盘
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./certs:/certs:ro
+      - ./certs:/certs     # 自动生成的 CA/证书（可写，重启复用）
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
 ```
+
+配置文件不再是必需的：`config.yaml` 可挂载覆盖，环境变量优先级最高。密码也可用 `WRS_ADMIN_PASSWORD_FILE`（Docker secret）或 `WRS_ADMIN_PASSWORD_HASH` 提供。完整变量表见 `nas/README.md`。
 
 ### 12.3 Windows 侧安装步骤（install.ps1 自动化，要点）
 
