@@ -161,6 +161,8 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
 
 #enrollCard { margin-bottom: 16px; border-color: #fcd34d; }
 
+.enroll-empty { padding: 8px 0; line-height: 1.8; }
+
 .enroll-row {
   display: flex;
   align-items: center;

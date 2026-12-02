@@ -121,7 +121,11 @@ function renderEnrollments(list) {
   enrollmentsEl.innerHTML = '';
   const pending = list.filter(e => e.state === 'pending');
   if (pending.length === 0) {
-    enrollCard.hidden = true;
+    // 无待审批：面板保持可见并给出空状态提示（便于区分"没有申请"与"页面故障"）
+    enrollCard.hidden = false;
+    enrollmentsEl.innerHTML =
+      '<div class="muted enroll-empty">✅ 暂无待审批主机。<br>' +
+      '当有 Windows 主机首次开机发起证书申请时，会在 2 秒内显示在这里。</div>';
     return;
   }
   enrollCard.hidden = false;
