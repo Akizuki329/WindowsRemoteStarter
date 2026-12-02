@@ -20,8 +20,6 @@ namespace wrs::crypto {
 
 namespace {
 
-// Key container (fixed name so GUI and service share one host identity).
-constexpr wchar_t kKeyContainer[] = L"WRSHostKey";
 constexpr wchar_t kKeyProvider[] = L"Microsoft Software Key Storage Provider";
 
 void EnsureCom() {
@@ -42,29 +40,33 @@ bool Check(HRESULT hr, const char* what, std::string& err) {
     return false;
 }
 
-// Run a throwing #import wrapper and swallow the error (best-effort ops such as
-// Delete() when the key container does not exist yet).
-template <typename Fn>
-void TryIgnore(Fn&& fn) noexcept {
-    try { fn(); } catch (...) {}
+// Unique machine key-container name so Create() never collides with a previous key.
+std::wstring NewContainerName() {
+    GUID g{};
+    if (SUCCEEDED(CoCreateGuid(&g))) {
+        wchar_t buf[40];
+        StringFromGUID2(g, buf, _countof(buf));
+        return std::wstring(L"WRSHost-") + buf;
+    }
+    return L"WRSHost-" + std::to_wstring(GetTickCount64());
 }
 
-// Configure + create/open the host private key in the fixed machine container.
-// When `create` is true, any prior key in the container is removed first.
-bool OpenOrCreateKey(bool create, IX509PrivateKeyPtr& out, std::string& err) {
+// Create a fresh ECDSA P-256 key pair in the machine store; returns it open.
+bool CreateFreshKey(IX509PrivateKeyPtr& pKey, std::string& err) {
     EnsureCom();
     try {
-        HRESULT hr = out.CreateInstance(__uuidof(CX509PrivateKey));
+        HRESULT hr = pKey.CreateInstance(__uuidof(CX509PrivateKey));
         if (FAILED(hr)) { err = "创建 IX509PrivateKey 失败: " + HrMsg(hr); return false; }
 
-        out->put_ProviderName(_bstr_t(kKeyProvider));
-        out->put_ContainerName(_bstr_t(kKeyContainer));
-        out->put_MachineContext(VARIANT_TRUE);
-        out->put_LegacyCsp(VARIANT_FALSE);
-        out->put_Silent(VARIANT_TRUE);
-        out->put_KeySpec(XCN_AT_SIGNATURE);
-        out->put_ExportPolicy(XCN_NCRYPT_ALLOW_EXPORT_NONE);
-        out->put_KeyUsage(XCN_NCRYPT_ALLOW_SIGNING_FLAG);
+        std::wstring container = NewContainerName();
+        pKey->put_ProviderName(_bstr_t(kKeyProvider));
+        pKey->put_ContainerName(_bstr_t(container.c_str()));
+        pKey->put_MachineContext(VARIANT_TRUE);
+        pKey->put_LegacyCsp(VARIANT_FALSE);
+        pKey->put_Silent(VARIANT_TRUE);
+        pKey->put_KeySpec(XCN_AT_SIGNATURE);
+        pKey->put_ExportPolicy(XCN_NCRYPT_ALLOW_EXPORT_NONE);
+        pKey->put_KeyUsage(XCN_NCRYPT_ALLOW_SIGNING_FLAG);
 
         IObjectIdPtr pAlg;
         hr = pAlg.CreateInstance(__uuidof(CObjectId));
@@ -72,22 +74,13 @@ bool OpenOrCreateKey(bool create, IX509PrivateKeyPtr& out, std::string& err) {
             pAlg->InitializeFromAlgorithmName(XCN_CRYPT_PUBKEY_ALG_OID_GROUP_ID,
                                               XCN_CRYPT_OID_INFO_PUBKEY_ANY,
                                               AlgorithmFlagsNone, _bstr_t(L"ECDSA_P256"));
-            out->put_Algorithm(pAlg);
+            pKey->put_Algorithm(pAlg);
         }
 
-        if (create) {
-            // Idempotent: reuse an existing key in the fixed container, else create.
-            if (SUCCEEDED(out->raw_Open())) return true;
-            TryIgnore([&] { out->raw_Delete(); }); // clear any partial key
-            hr = out->raw_Create();
-            if (FAILED(hr)) { err = "创建密钥对失败: " + HrMsg(hr); return false; }
-        } else {
-            hr = out->raw_Open();
-            if (FAILED(hr)) { err = "打开密钥对失败: " + HrMsg(hr); return false; }
-        }
+        pKey->Create(); // throws _com_error on failure
         return true;
     } catch (const _com_error& e) {
-        err = std::string(create ? "创建密钥对失败: " : "打开密钥对失败: ") + HrMsg(e.Error());
+        err = "创建密钥对失败: " + HrMsg(e.Error());
         return false;
     }
 }
@@ -98,6 +91,70 @@ std::vector<std::string> NonEmptyIps(const std::vector<std::string>& ips) {
         std::string t = Trim(ip);
         if (!t.empty()) out.push_back(t);
     }
+    return out;
+}
+
+std::string WrapPem(const std::string& raw, const char* label) {
+    std::string body;
+    body.reserve(raw.size() + raw.size() / 64 + 2);
+    for (size_t i = 0; i < raw.size(); i += 64) {
+        if (i) body += '\n';
+        body += raw.substr(i, 64);
+    }
+    return std::string("-----BEGIN ") + label + "-----\n" + body +
+           "\n-----END " + label + "-----\n";
+}
+
+bool InstallCaToRoot(const std::string& caPem, std::string& err) {
+    std::string b64 = PemToBase64(caPem, "CERTIFICATE");
+    std::vector<uint8_t> der;
+    if (b64.empty() || !Base64Decode(b64, der)) { err = "CA 证书 PEM 解析失败"; return false; }
+    PCCERT_CONTEXT ctx = CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), (DWORD)der.size());
+    if (!ctx) { err = "创建 CA 证书上下文失败"; return false; }
+    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
+                                     CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+    bool ok = false;
+    if (store) {
+        ok = CertAddCertificateContextToStore(store, ctx, CERT_STORE_ADD_REPLACE_EXISTING, nullptr) != FALSE;
+        CertCloseStore(store, 0);
+    }
+    CertFreeCertificateContext(ctx);
+    if (!ok) err = "CA 证书写入受信任根失败";
+    return ok;
+}
+
+std::vector<BYTE> HexToBytesLocal(const std::string& hex) {
+    std::vector<BYTE> out;
+    out.reserve(hex.size() / 2);
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        int hi = nib(hex[i]), lo = nib(hex[i + 1]);
+        if (hi < 0 || lo < 0) return {};
+        out.push_back((BYTE)((hi << 4) | lo));
+    }
+    return out;
+}
+
+PCCERT_CONTEXT OpenCertByThumbprint(const wchar_t* storeName, const std::string& thumbprint) {
+    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
+                                     CERT_SYSTEM_STORE_LOCAL_MACHINE, storeName);
+    if (!store) return nullptr;
+    PCCERT_CONTEXT out = nullptr;
+    std::vector<BYTE> hash = HexToBytesLocal(thumbprint);
+    if (!hash.empty()) {
+        CRYPT_HASH_BLOB blob{};
+        blob.pbData = hash.data();
+        blob.cbData = (DWORD)hash.size();
+        PCCERT_CONTEXT found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0,
+                                                          CERT_FIND_SHA1_HASH, &blob, nullptr);
+        if (found) out = CertDuplicateCertificateContext(found);
+    }
+    CertCloseStore(store, 0);
     return out;
 }
 
@@ -128,23 +185,20 @@ bool HasPemBlock(const std::string& pem, const char* label) {
 }
 
 // ---------------------------------------------------------------------------
-// enrollment
+// enrollment (key + CSR + install in one call; the key stays open throughout)
 // ---------------------------------------------------------------------------
-bool GenerateEnrollmentCsr(const std::string& mac,
-                           const std::vector<std::string>& ips,
-                           std::string& csrPem,
-                           std::string& err) {
+bool EnrollAndInstall(const std::string& mac,
+                      const std::vector<std::string>& ips,
+                      EnrollSubmitFn submit,
+                      std::string& err) {
     EnsureCom();
-    csrPem.clear();
-
     try {
         IX509PrivateKeyPtr pKey;
-        if (!OpenOrCreateKey(true, pKey, err)) return false;
+        if (!CreateFreshKey(pKey, err)) return false;
 
         IX509CertificateRequestPkcs10Ptr pCsr;
         HRESULT hr = pCsr.CreateInstance(__uuidof(CX509CertificateRequestPkcs10));
-        if (!Check(hr, "创建 IX509CertificateRequestPkcs10", err)) return false;
-
+        if (!Check(hr, "创建 CSR 对象", err)) return false;
         pCsr->InitializeFromPrivateKey(ContextMachine, pKey, L"");
 
         // Subject CN = MAC.
@@ -179,84 +233,31 @@ bool GenerateEnrollmentCsr(const std::string& mac,
             }
         }
 
+        // Encode CSR to PEM.
         BSTR b64 = nullptr;
         pCsr->get_RawData(XCN_CRYPT_STRING_BASE64, &b64);
-        std::string raw = WideToUtf8(b64 ? b64 : L"");
+        std::string csrPem = WrapPem(WideToUtf8(b64 ? b64 : L""), "CERTIFICATE REQUEST");
         if (b64) SysFreeString(b64);
 
-        // Wrap into 64-column PEM.
-        std::string body;
-        body.reserve(raw.size() + raw.size() / 64 + 2);
-        for (size_t i = 0; i < raw.size(); i += 64) {
-            if (i) body += '\n';
-            body += raw.substr(i, 64);
-        }
-        csrPem = "-----BEGIN CERTIFICATE REQUEST-----\n" + body +
-                 "\n-----END CERTIFICATE REQUEST-----\n";
-        return true;
-    } catch (const _com_error& e) {
-        err = "生成 CSR 失败: " + HrMsg(e.Error());
-        return false;
-    }
-}
+        // Submit (HTTP long-poll) — key + request objects stay alive here.
+        std::string certPem, caPem;
+        if (!submit(csrPem, certPem, caPem, err)) return false;
+        if (!HasPemBlock(certPem, "CERTIFICATE")) { err = "批准应答缺少证书"; return false; }
 
-// ---------------------------------------------------------------------------
-// install
-// ---------------------------------------------------------------------------
-namespace {
-
-bool InstallCaToRoot(const std::string& caPem, std::string& err) {
-    std::string b64 = PemToBase64(caPem, "CERTIFICATE");
-    std::vector<uint8_t> der;
-    if (b64.empty() || !Base64Decode(b64, der)) { err = "CA 证书 PEM 解析失败"; return false; }
-    PCCERT_CONTEXT ctx = CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), (DWORD)der.size());
-    if (!ctx) { err = "创建 CA 证书上下文失败"; return false; }
-    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
-                                     CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
-    bool ok = false;
-    if (store) {
-        ok = CertAddCertificateContextToStore(store, ctx, CERT_STORE_ADD_REPLACE_EXISTING, nullptr) != FALSE;
-        CertCloseStore(store, 0);
-    }
-    CertFreeCertificateContext(ctx);
-    if (!ok) err = "CA 证书写入受信任根失败";
-    return ok;
-}
-
-} // namespace
-
-bool InstallHostCertificate(const std::string& certPem, const std::string& caPem, std::string& err) {
-    EnsureCom();
-
-    // Install CA first so chain validation can succeed.
-    if (!caPem.empty()) InstallCaToRoot(caPem, err); // best effort; log by caller
-
-    try {
-        IX509PrivateKeyPtr pKey;
-        // Prefer opening the existing key; create only if it vanished.
-        if (!OpenOrCreateKey(false, pKey, err)) {
-            if (!OpenOrCreateKey(true, pKey, err)) return false;
-        }
-
-        IX509CertificateRequestPkcs10Ptr pCsr;
-        HRESULT hr = pCsr.CreateInstance(__uuidof(CX509CertificateRequestPkcs10));
-        if (!Check(hr, "创建 CSR 对象", err)) return false;
-        pCsr->InitializeFromPrivateKey(ContextMachine, pKey, L"");
+        // Install CA first, then the host certificate bound to the open key.
+        if (!caPem.empty()) InstallCaToRoot(caPem, err);
 
         IX509EnrollmentPtr pEnroll;
         hr = pEnroll.CreateInstance(__uuidof(CX509Enrollment));
         if (!Check(hr, "创建 IX509Enrollment", err)) return false;
         pEnroll->InitializeFromRequest(pCsr);
 
-        std::string b64 = PemToBase64(certPem, "CERTIFICATE");
-        if (b64.empty()) { err = "主机证书 PEM 解析失败"; return false; }
-        std::wstring b64w = Utf8ToWide(b64);
-
+        std::wstring certB64w = Utf8ToWide(PemToBase64(certPem, "CERTIFICATE"));
         pEnroll->InstallResponse((InstallResponseRestrictionFlags)(AllowNoOutstandingRequest | AllowUntrustedCertificate | AllowUntrustedRoot),
-                                 _bstr_t(b64w.c_str()), XCN_CRYPT_STRING_BASE64, _bstr_t(L""));
+                                 _bstr_t(certB64w.c_str()), XCN_CRYPT_STRING_BASE64, _bstr_t(L""));
         return true;
     } catch (const _com_error& e) {
-        err = "安装主机证书失败: " + HrMsg(e.Error());
+        err = "证书申请失败: " + HrMsg(e.Error());
         return false;
     }
 }
@@ -312,45 +313,6 @@ bool HasValidHostCertificate(const std::string& mac) {
     CertCloseStore(store, 0);
     return found;
 }
-
-namespace {
-
-std::vector<BYTE> HexToBytesLocal(const std::string& hex) {
-    std::vector<BYTE> out;
-    out.reserve(hex.size() / 2);
-    auto nib = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
-        int hi = nib(hex[i]), lo = nib(hex[i + 1]);
-        if (hi < 0 || lo < 0) return {};
-        out.push_back((BYTE)((hi << 4) | lo));
-    }
-    return out;
-}
-
-PCCERT_CONTEXT OpenCertByThumbprint(const wchar_t* storeName, const std::string& thumbprint) {
-    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
-                                     CERT_SYSTEM_STORE_LOCAL_MACHINE, storeName);
-    if (!store) return nullptr;
-    PCCERT_CONTEXT out = nullptr;
-    std::vector<BYTE> hash = HexToBytesLocal(thumbprint);
-    if (!hash.empty()) {
-        CRYPT_HASH_BLOB blob{};
-        blob.pbData = hash.data();
-        blob.cbData = (DWORD)hash.size();
-        PCCERT_CONTEXT found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0,
-                                                          CERT_FIND_SHA1_HASH, &blob, nullptr);
-        if (found) out = CertDuplicateCertificateContext(found);
-    }
-    CertCloseStore(store, 0);
-    return out;
-}
-
-} // namespace
 
 bool OpenHostAndCa(const std::string& hostThumbprint,
                    PCCERT_CONTEXT& hostCert,

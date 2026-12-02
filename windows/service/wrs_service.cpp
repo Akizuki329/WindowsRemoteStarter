@@ -77,28 +77,23 @@ void RunServiceWorker(HANDLE stopEvent) {
 
         switch (st) {
         case State::Enrolling: {
-            std::string csr, err;
             auto ips = GetLocalIPv4s();
-            if (!crypto::GenerateEnrollmentCsr(mac, ips, csr, err)) {
-                Log(LogLevel::Error, "CSR 生成失败: %s", err.c_str());
+            std::string err;
+            bool ok = crypto::EnrollAndInstall(mac, ips,
+                [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& serr) {
+                    auto o = http::Enroll(cfg.nas_url, mac, GetHostname(), csr, ips,
+                                          cfg.enroll_retry_s * 1000 + 30000);
+                    if (o.approved) { certPem = o.certPem; caPem = o.caPem; return true; }
+                    serr = o.rejected ? ("证书申请被拒绝: " + o.msg) : ("等待审批: " + o.msg);
+                    return false;
+                }, err);
+            if (ok) {
+                thumbprint.clear();
+                crypto::FindHostCertificate(mac, thumbprint);
+                Log(LogLevel::Info, "证书已签发并安装，进入报备");
+                st = State::Registering;
             } else {
-                auto o = http::Enroll(cfg.nas_url, mac, GetHostname(), csr, ips,
-                                      cfg.enroll_retry_s * 1000 + 30000);
-                if (o.approved) {
-                    std::string ierr;
-                    if (crypto::InstallHostCertificate(o.certPem, o.caPem, ierr)) {
-                        thumbprint.clear();
-                        crypto::FindHostCertificate(mac, thumbprint);
-                        Log(LogLevel::Info, "证书已签发并安装，进入报备");
-                        st = State::Registering;
-                    } else {
-                        Log(LogLevel::Error, "证书安装失败: %s", ierr.c_str());
-                    }
-                } else if (o.rejected) {
-                    Log(LogLevel::Error, "证书申请被拒绝: %s", o.msg.c_str());
-                } else {
-                    Log(LogLevel::Info, "等待审批: %s", o.msg.c_str());
-                }
+                Log(LogLevel::Warn, "%s", err.c_str());
             }
             break;
         }

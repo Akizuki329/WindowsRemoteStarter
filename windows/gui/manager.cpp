@@ -151,32 +151,30 @@ bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::s
     log(L"正在生成 ECDSA P-256 密钥与证书请求 (CSR) ...");
 
     auto ips = GetLocalIPv4s();
-    std::string csr, cerr;
-    if (!crypto::GenerateEnrollmentCsr(mac, ips, csr, cerr)) {
-        err = "生成 CSR 失败: " + cerr;
-        return false;
-    }
-    log(L"CSR 已生成（CN=" + Utf8ToWide(mac) + L"），正在提交申请并等待审批 ...");
-
-    // Retry the long-poll a few times to give the admin time to approve.
-    for (int attempt = 1; attempt <= 4; ++attempt) {
-        auto o = http::Enroll(nasUrl, mac, GetHostname(), csr, ips, 30000);
-        if (o.approved) {
-            log(L"已获批准，正在安装主机证书 ...");
-            if (!crypto::InstallHostCertificate(o.certPem, o.caPem, cerr)) {
-                err = "安装证书失败: " + cerr;
-                return false;
+    std::string cerr;
+    bool ok = crypto::EnrollAndInstall(mac, ips,
+        [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& serr) {
+            // Retry the long-poll a few times to give the admin time to approve.
+            for (int attempt = 1; attempt <= 4; ++attempt) {
+                auto o = http::Enroll(nasUrl, mac, GetHostname(), csr, ips, 30000);
+                if (o.approved) {
+                    certPem = o.certPem;
+                    caPem = o.caPem;
+                    log(L"已获批准，正在安装主机证书 ...");
+                    return true;
+                }
+                if (o.rejected) { serr = "证书申请被拒绝: " + o.msg; return false; }
+                log(L"第 " + std::to_wstring(attempt) + L" 次：等待审批中 ...");
             }
-            log(L"证书已安装到 LocalMachine\\My（CA 已写入受信任根）。");
-            return true;
-        }
-        if (o.rejected) {
-            err = "证书申请被拒绝: " + o.msg;
+            serr = "等待审批超时，请在 NAS 前端批准后重试";
             return false;
-        }
-        log(L"第 " + std::to_wstring(attempt) + L" 次：等待审批中 ...");
+        }, cerr);
+
+    if (ok) {
+        log(L"证书已安装到 LocalMachine\\My（CA 已写入受信任根）。");
+        return true;
     }
-    err = "等待审批超时，请在 NAS 前端批准后重试";
+    err = cerr;
     return false;
 }
 

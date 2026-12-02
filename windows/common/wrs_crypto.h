@@ -4,23 +4,26 @@
 #include <windows.h>
 #include <wincrypt.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace wrs::crypto {
 
-// Generate an ECDSA P-256 key pair (machine store, fixed container) and a PKCS#10
-// CSR with CN=<mac> and IP SANs = <ips>. Returns the CSR in PEM form.
-bool GenerateEnrollmentCsr(const std::string& mac,
-                           const std::vector<std::string>& ips,
-                           std::string& csrPem,
-                           std::string& err);
+// Callback that submits the CSR to the NAS (HTTP long-poll) and, once approved,
+// fills certPem/caPem. Returns true only when a certificate was obtained.
+using EnrollSubmitFn = std::function<bool(const std::string& csrPem,
+                                          std::string& certPem,
+                                          std::string& caPem,
+                                          std::string& err)>;
 
-// Install the NAS-issued host certificate (PEM) linking it to the key created by
-// GenerateEnrollmentCsr, and install the CA (PEM) into LocalMachine\Root.
-bool InstallHostCertificate(const std::string& certPem,
-                            const std::string& caPem,
-                            std::string& err);
+// Generate an ECDSA P-256 key pair + PKCS#10 CSR (CN=<mac>, IP SANs), submit it via
+// `submit`, then install the issued host certificate and CA. The private key stays
+// open across submit(), so no reopen-by-container-name is ever required.
+bool EnrollAndInstall(const std::string& mac,
+                      const std::vector<std::string>& ips,
+                      EnrollSubmitFn submit,
+                      std::string& err);
 
 // Locate an installed host certificate whose CN == mac in LocalMachine\My.
 // On success sets thumbprint (hex, no spaces).
