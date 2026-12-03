@@ -662,7 +662,7 @@ sequenceDiagram
 ```bash
 # 生成私有 CA + NAS 服务器证书（SAN 含域名与多个 IP）
 # 第三个参数为逗号分隔的 IP 列表，务必包含 NAS 局域网 IP
-bash scripts/gen-certs.sh ../certs nas.local 192.168.1.220,127.0.0.1
+bash scripts/gen-certs.sh ../certs nas.local 192.168.1.100,127.0.0.1
 ```
 
 - `ca.crt`/`ca.key`：私有 CA——审批签发主机证书 + mTLS 信任锚（NAS 自用，不对外分发；ca.crt 随主机证书一并下发）。
@@ -684,7 +684,7 @@ services:
     environment:
       WRS_CERT_DIR: /certs
       WRS_AUTO_CERTS: "true"
-      WRS_NAS_IP: "192.168.3.201"
+      WRS_NAS_IP: "192.168.1.100"
       WRS_NAS_HOST: "nas.local"
       WRS_ADMIN_USER: "admin"
       WRS_ADMIN_PASSWORD: "换成你的密码"   # 启动时 bcrypt 哈希，不落盘

@@ -41,7 +41,8 @@ type Config struct {
 	// LE 管理端口证书的 Let's Encrypt 自动签发/续期（Cloudflare DNS-01）。
 	LE struct {
 		Enable  bool   `yaml:"enable,omitempty"`   // 启用 LE（管理端口使用 LE 证书）
-		Domain  string `yaml:"domain,omitempty"`   // 域名（如 test.mtsum.us）
+		Staging bool   `yaml:"staging,omitempty"`  // 使用 LE Staging 测试环境（仅流程验证）
+		Domain  string `yaml:"domain,omitempty"`   // 域名（如 nas.local）
 		Email   string `yaml:"email,omitempty"`    // 注册邮箱
 		CertDir string `yaml:"cert_dir,omitempty"` // 证书输出目录（默认 <CertDir>/le）
 	} `yaml:"le,omitempty"`
@@ -129,6 +130,11 @@ func (c *Config) applyEnv() error {
 		return err
 	} else if ok {
 		c.LE.Enable = enabled
+	}
+	if staging, ok, err := envBool("WRS_LE_STAGING"); err != nil {
+		return err
+	} else if ok {
+		c.LE.Staging = staging
 	}
 
 	if enabled, ok, err := envBool("WRS_AUTO_CERTS"); err != nil {
