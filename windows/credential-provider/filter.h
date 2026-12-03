@@ -36,7 +36,7 @@ public:
 
     IFACEMETHODIMP UpdateRemoteCredential(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*,
                                           CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*) {
-        return E_NOTIMPL;
+        return S_OK;   // pass-through: never return an error that could break LogonUI
     }
 
 private:

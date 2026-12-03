@@ -14,11 +14,15 @@ struct CredentialState {
     std::wstring username;
     std::wstring password;
     bool hasPassword = false;
+    int failures = 0;              // consecutive auth failures (hides the tile after >=1)
 
     void Init();
     void Destroy();
     void Set(const std::wstring& user, const std::wstring& pass);
     bool Get(std::wstring& user, std::wstring& pass) const;
+    void Clear();                  // one-shot: consume username/password + reset event
+    void RecordFailure();          // ++failures
+    int FailureCount() const;      // snapshot of failures
 };
 
 // Global singleton (the COM objects and the pipe thread all use it).
