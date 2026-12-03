@@ -139,23 +139,27 @@ docker compose down && docker compose up -d
 
 ### 2. 部署 Windows 目标主机
 
+> 完整说明见 [`docs/windows-build-deploy.md`](docs/windows-build-deploy.md)（编译、签名、分发、全新环境部署、验收清单）。
+
+开发机构建：
+
 ```powershell
-# 在 windows/ 目录，用 Visual Studio 2022 + CMake 构建
+# 一次性：生成代码签名证书（管理员）
 cd windows
+powershell -ExecutionPolicy Bypass -File scripts\sign.ps1 -Setup
+
+# 构建（自动签名 + 复制 .cer/DLL）
 cmake -S . -B build/out -G "Visual Studio 17 2022" -A x64
 cmake --build build/out --config Release
 ```
 
-1. 以管理员运行 `build\out\Release\WRSHostManager.exe`
-2. 填 **NAS 地址**（`https://<NAS_IP>:8443`）与监听端口，点 **保存配置**
-3. 点 **注册服务** → 点 **申请密钥**（生成 CSR 提交申请）
-4. 复制 `WRSProvider.dll` 到 `C:\Program Files\WRS\`，注册自动登录组件：
-   ```powershell
-   regsvr32 "C:\Program Files\WRS\WRSProvider.dll"
-   ```
-5. 点 **启动服务**（或重启主机）
+目标机部署（把 `build\out\Release\` 里 6 个分发文件拷到目标机，然后）：
 
-> 详见 [`windows/README.md`](windows/README.md)；Windows 侧的完整构建/部署/签名说明都在那里。
+1. 以管理员运行 `WRSHostManager.exe`
+2. 填 **NAS 地址**（`https://<NAS_IP>:8443`）、**NAS 主机端口**（8444）、**本机监听端口**（15888），点 **保存配置**
+3. 点 **注册服务**（自动：导证书信任 + 防火墙规则 + 注册服务 + 注册凭据提供程序）
+4. 点 **申请密钥** → 在 NAS 前端**批准**申请
+5. 点 **启动服务** → NAS 主机列表变 `在线`
 
 ## 使用流程
 
@@ -171,6 +175,8 @@ cmake --build build/out --config Release
 |---|---|
 | [`docs/design.md`](docs/design.md) | 总体设计、ADR、时序、安全、部署运维 |
 | [`docs/https-api.md`](docs/https-api.md) | HTTPS 接口协议（v2，证书审批 + mTLS） |
+| [`docs/windows-build-deploy.md`](docs/windows-build-deploy.md) | Windows 端编译、签名、分发、全新环境部署、验收清单 |
+| [`docs/windows-fix-guide.md`](docs/windows-fix-guide.md) | Windows 登录循环事故修复指南 |
 | [`nas/README.md`](nas/README.md) | NAS 服务 + 前端部署与联调 |
 | [`windows/README.md`](windows/README.md) | Windows 侧构建、部署、自动登录组件安装 |
 
