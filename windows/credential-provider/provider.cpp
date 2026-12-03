@@ -7,8 +7,9 @@
 namespace {
 
 DWORD WINAPI PipeThreadProc(LPVOID p) {
-    HANDLE stop = static_cast<HANDLE>(p);
-    wrs::cp::PipeClientLoop(stop);
+    CProvider* self = static_cast<CProvider*>(p);
+    bool got = wrs::cp::PipeClientLoop(self->StopEvent());
+    if (got) self->NotifyPasswordReady();
     return 0;
 }
 
@@ -51,7 +52,7 @@ HRESULT CProvider::SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWO
     if (cpus == CPUS_LOGON && !_pipeThread) {
         // Start the pipe-client thread: it reads the password the service holds.
         _stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        _pipeThread = CreateThread(nullptr, 0, PipeThreadProc, _stopEvent, 0, nullptr);
+        _pipeThread = CreateThread(nullptr, 0, PipeThreadProc, this, 0, nullptr);
     }
     return S_OK;
 }
@@ -113,4 +114,12 @@ HRESULT CProvider::GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential*
     HRESULT hr = p->QueryInterface(IID_ICredentialProviderCredential, (void**)ppcpc);
     p->Release();
     return hr;
+}
+
+void CProvider::NotifyPasswordReady() {
+    // Tell LogonUI to re-enumerate: the password arrived (possibly after the
+    // initial GetCredentialCount timed out). Call on the pipe thread; the raw
+    // pointer is acceptable here because LogonUI's events object is free-threaded
+    // in practice, and this is the standard CP notification path.
+    if (_pcpe) _pcpe->CredentialsChanged(_upAdviseContext);
 }

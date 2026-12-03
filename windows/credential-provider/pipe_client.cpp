@@ -165,14 +165,15 @@ bool ReadPasswordOnce(DWORD timeoutMs) {
     return ok;
 }
 
-void PipeClientLoop(HANDLE stopEvent) {
+bool PipeClientLoop(HANDLE stopEvent) {
     while (WaitForSingleObject(stopEvent, 0) != WAIT_OBJECT_0) {
         if (ReadPasswordOnce(2000)) {
             // Password obtained; done (the credential will be submitted).
-            return;
+            return true;
         }
-        if (WaitForSingleObject(stopEvent, 2000) == WAIT_OBJECT_0) return;
+        if (WaitForSingleObject(stopEvent, 2000) == WAIT_OBJECT_0) return false;
     }
+    return false;
 }
 
 } // namespace wrs::cp

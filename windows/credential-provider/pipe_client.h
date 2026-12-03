@@ -30,8 +30,9 @@ CredentialState& State();
 
 // Blocking pipe-client worker: connect to \\.\pipe\WRS\Password, read the DPAPI
 // blob frame, decrypt into username+password, and ACK so the service zeroizes.
-// Retries until `stopEvent` is signaled. Runs on a background thread.
-void PipeClientLoop(HANDLE stopEvent);
+// Retries until `stopEvent` is signaled. Returns true once a password was obtained.
+// Runs on a background thread.
+bool PipeClientLoop(HANDLE stopEvent);
 
 // One-shot synchronous read (bounded by `timeoutMs`): connect, read, decrypt, ACK.
 // Returns true if a password was obtained (stored into State()).

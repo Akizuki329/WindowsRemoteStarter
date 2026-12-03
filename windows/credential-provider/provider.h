@@ -24,6 +24,11 @@ public:
     IFACEMETHODIMP GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* pbAutoLogonWithDefault);
     IFACEMETHODIMP GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential** ppcpc);
 
+    // Called by the pipe thread once a password is available: tells LogonUI to
+    // re-enumerate so auto-logon can proceed even if the password arrived late.
+    void NotifyPasswordReady();
+    HANDLE StopEvent() const { return _stopEvent; }
+
 private:
     long _cRef = 1;
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus = CPUS_INVALID;
