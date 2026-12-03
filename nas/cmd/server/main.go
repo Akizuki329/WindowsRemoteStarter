@@ -133,7 +133,7 @@ func main() {
 				// 周期持久化主机列表（含记忆的可达 IP）
 				if cfg.StateFile != "" {
 					if data, err := json.Marshal(reg.Snapshot()); err == nil {
-						_ = os.WriteFile(cfg.StateFile, data, 0o600)
+						_ = os.WriteFile(cfg.StateFile, data, 0o644) // 无敏感信息，宿主机可读
 					}
 				}
 			}

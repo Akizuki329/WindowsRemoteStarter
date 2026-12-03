@@ -21,3 +21,6 @@
 .DS_Store
 Thumbs.db
 /nas/enroll-demo
+
+# 运行时状态（主机列表持久化，容器生成）
+/data/
