@@ -53,6 +53,10 @@ target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32)
 add_executable(enroll_demo tools/enroll_demo.cpp)
 target_link_libraries(enroll_demo PRIVATE wrs_common)
 
+# Standalone Schannel server handshake demo (debugging the reverse listener).
+add_executable(tls_demo tools/tls_demo.cpp)
+target_link_libraries(tls_demo PRIVATE ws2_32 crypt32 secur32)
+
 # Credential provider (auto-login) COM DLL. Deliberately minimal: no OpenSSL/common
 # dependencies, since it is loaded by LogonUI.exe.
 add_library(WRSProvider SHARED

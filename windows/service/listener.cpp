@@ -121,7 +121,7 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
     sc.dwVersion = SCHANNEL_CRED_VERSION;
     sc.cCreds = 1;
     sc.paCred = &hostCert;
-    sc.grbitEnabledProtocols = 0; // system default: allow TLS 1.3 (Go client offers it) + 1.2
+    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER | SP_PROT_TLS1_2_CLIENT; // TLS 1.2 only
     sc.dwFlags = 0;
 
     TimeStamp expiry{};

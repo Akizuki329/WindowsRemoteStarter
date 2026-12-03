@@ -47,6 +47,7 @@ func New(caPool *x509.CertPool, clientCert tls.Certificate) *Client {
 		RootCAs:      caPool,
 		Certificates: []tls.Certificate{clientCert},
 		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12, // Windows 主机端 Schannel(SSPI) 固定 TLS 1.2
 	}
 	return &Client{
 		httpClient: &http.Client{
