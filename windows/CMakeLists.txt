@@ -78,3 +78,14 @@ foreach(tgt WRSHostService WRSHostManager enroll_demo)
       "$<TARGET_FILE_DIR:${tgt}>"
   )
 endforeach()
+
+# Code signing (self-signed test cert; run scripts/sign.ps1 -Setup once as admin).
+# Runs after every build and signs the distributable binaries; skips if no cert yet.
+foreach(tgt WRSHostService WRSHostManager WRSProvider)
+  add_custom_command(TARGET ${tgt} POST_BUILD
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+      -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign.ps1"
+      -Files "$<TARGET_FILE:${tgt}>"
+    COMMENT "Signing ${tgt}"
+  )
+endforeach()
