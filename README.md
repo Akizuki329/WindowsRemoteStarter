@@ -67,6 +67,7 @@ Windows 主机侧需区分两个地址：证书申请走 `8443`，报备/心跳�
 | 1 | 开启 WOL（各主板叫法：Wake on LAN / Power On By PCI-E / Resume By PCI-E Device） | BIOS/UEFI 电源管理 |
 | 2 | **关闭 ErP/深度节能**（开启会给关机状态的网卡断电，WOL 必挂）——最常见坑 | BIOS/UEFI 电源管理 |
 | 3 | 网卡勾选「允许此设备唤醒计算机」+「只允许幻数据包唤醒计算机」 | Windows 设备管理器 → 网卡属性 → 电源管理 |
+| 3+ | **Intel 网卡（I211/I219/I225/I226 等）必须额外开启「Enable PME」**，并在「高级」选项卡设 Wake on Magic Packet = 启用——不开 PME 的 Intel 网卡 WOL 必挂（实测 I211 踩坑） | Windows 设备管理器 → 网卡属性 → 高级 |
 | 4 | **关闭 Windows 快速启动**（快速启动下关机是混合休眠，WOL 不可靠） | 控制面板 → 电源选项 → 选择电源按钮功能 |
 | 5 | 有线连接（WOL over Wi-Fi 基本不可用） | 物理 |
 | 6 | 验证：关机后网卡指示灯仍亮 = 供电正常，具备 WOL 条件 | 物理 |
