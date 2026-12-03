@@ -56,9 +56,6 @@ const userInfo = document.getElementById('userInfo');
 const logoutBtn = document.getElementById('logoutBtn');
 const enrollCard = document.getElementById('enrollCard');
 const enrollmentsEl = document.getElementById('enrollments');
-const wakeForm = document.getElementById('wakeForm');
-const wakeMacInput = document.getElementById('wakeMac');
-const wakeResult = document.getElementById('wakeResult');
 
 function showLogin() {
   loginCard.hidden = false;
@@ -127,7 +124,6 @@ function showToast(msg, type = 'info') {
 // ==================== 轮询 ====================
 let pollTimer = null;
 let formState = null; // 重渲染时保留密码表单输入
-let probing = false; // 主动探测进行中（轮询不覆盖 connState 提示）
 
 function startPolling() {
   if (pollTimer) return;
@@ -147,16 +143,12 @@ async function refreshAll() {
 async function refreshHosts() {
   try {
     const data = await api('/api/v1/hosts');
-    if (!probing) {
-      connState.textContent = '已连接';
-      connState.className = 'badge ok';
-    }
+    connState.textContent = '已连接';
+    connState.className = 'badge ok';
     renderHosts(data.hosts || []);
   } catch (_) {
-    if (!probing) {
-      connState.textContent = '连接失败';
-      connState.className = 'badge err';
-    }
+    connState.textContent = '连接失败';
+    connState.className = 'badge err';
   }
 }
 
@@ -230,21 +222,6 @@ async function rejectEnrollment(mac, btn) {
   }
 }
 
-// ==================== 手动亮机 ====================
-wakeForm.onsubmit = async ev => {
-  ev.preventDefault();
-  const mac = wakeMacInput.value.trim();
-  if (!mac) return;
-  wakeResult.textContent = '发送中…';
-  try {
-    await api(`/api/v1/hosts/${encodeURIComponent(mac)}/wake`, { method: 'POST', body: '{}' });
-    wakeResult.textContent = '✅ 亮机命令已发送';
-    wakeMacInput.value = '';
-    await refreshHosts();
-  } catch (e) {
-    wakeResult.textContent = '❌ ' + e.message;
-  }
-};
 
 // ==================== 渲染 ====================
 function stateText(s) {
@@ -349,6 +326,7 @@ function renderHosts(hosts) {
       <div class="host-actions">
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
+        <button class="btn" data-refresh="${escapeHtml(h.mac)}" title="主动探测这台主机（有回应=在线）">🔄 刷新</button>
         <button class="btn btn-danger" data-del="${escapeHtml(h.mac)}">删除</button>
         <span class="action-result"></span>
       </div>
@@ -385,6 +363,9 @@ function bindEvents() {
   });
   hostsEl.querySelectorAll('[data-shutdown]').forEach(btn => {
     btn.onclick = () => shutdownHost(btn.getAttribute('data-shutdown'), btn);
+  });
+  hostsEl.querySelectorAll('[data-refresh]').forEach(btn => {
+    btn.onclick = () => refreshHostProbe(btn.getAttribute('data-refresh'), btn);
   });
   hostsEl.querySelectorAll('[data-del]').forEach(btn => {
     btn.onclick = () => deleteHost(btn.getAttribute('data-del'), btn);
@@ -534,33 +515,31 @@ async function shutdownHost(mac, btn) {
   });
 }
 
-// 主动探测：对每台主机发 ping（有回应=在线/无回应=已关机），更新状态
-async function refreshByProbe() {
-  probing = true;
-  connState.innerHTML = '<span class="spinner"></span> 探测中…';
-  connState.className = 'badge';
+// 单机主动探测：只 ping 这一台主机（记忆 IP 优先，失败回退全量探测由 NAS 侧处理）
+async function refreshHostProbe(mac, btn) {
+  const result = btn.parentElement.querySelector('.action-result');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> 探测中…';
+  result.textContent = '';
   try {
-    const data = await api('/api/v1/hosts');
-    const hosts = data.hosts || [];
-    await Promise.all(hosts.map(h =>
-      api(`/api/v1/hosts/${encodeURIComponent(h.mac)}/refresh`, { method: 'POST', body: '{}' })
-        .catch(() => null), // 单台失败不阻断其余
-    ));
+    const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/refresh`, {
+      method: 'POST',
+      body: '{}',
+    });
+    btn.textContent = '🔄 刷新';
+    result.textContent = data.state === 'online'
+      ? `✅ 在线（${data.reachable_ip || '已连接'}）`
+      : '💤 无回应，已标记离线';
     await refreshHosts();
-    connState.textContent = `探测完成（${hosts.length} 台）`;
-    connState.className = 'badge ok';
   } catch (e) {
-    connState.textContent = '探测失败';
-    connState.className = 'badge err';
+    btn.textContent = '🔄 刷新';
+    result.textContent = '❌ ' + e.message;
   } finally {
-    probing = false;
+    btn.disabled = false;
   }
 }
 
 // ==================== 登录/登出 ====================
-const refreshBtn = document.getElementById('refreshBtn');
-refreshBtn.onclick = () => refreshByProbe();
-
 loginForm.onsubmit = async ev => {
   ev.preventDefault();
   const user = document.getElementById('loginUser').value.trim();

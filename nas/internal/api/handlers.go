@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -135,6 +136,19 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 		_ = s.reg.MarkOffline(mac)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "offline", "probed": false})
 		return
+	}
+
+	// 优先直接用记忆的可达 IP（上次探测/下发确认过的），命中即返回，不从头探测
+	if pref := e.PreferredIPValue(); pref != "" {
+		prefAddr := net.JoinHostPort(pref, strconv.Itoa(e.ListenPortValue()))
+		if err := s.pusher.Ping(prefAddr); err == nil {
+			_ = s.reg.Heartbeat(mac)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "state": "online", "probed": true, "reachable_ip": pref,
+			})
+			return
+		}
+		log.Printf("记忆 IP %s 探测失败（%s），回退全量探测", pref, mac)
 	}
 
 	// 并行探测：任一 IP 可达即在线（同时确定首选 IP）

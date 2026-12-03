@@ -21,10 +21,9 @@ services:
     image: wrs-nas:1.0
     container_name: wrs-nas
     restart: unless-stopped
-    ports:
-      - "8443:8443"      # 管理端口：HTTPS API + 前端（可用 Let's Encrypt 证书）
-      - "8444:8444"      # 主机端口：报备/心跳（mTLS 强制，WRS 自签）
-      - "9:9/udp"        # WOL 魔术包发送
+    # host 网络：WOL 魔术包（UDP 9 广播）必须从宿主机物理网卡发出，
+    # bridge 模式下容器广播出不了 docker 网桥。端口直接监听宿主（8443/8444/9）。
+    network_mode: host
     environment:
       # ---------- 管理员账号 ----------
       # 明文密码在容器启动时用 bcrypt 哈希，不会写入磁盘。
@@ -51,6 +50,9 @@ services:
       WRS_LISTEN: ":8443"           # 管理端口
       WRS_HOST_LISTEN: ":8444"      # 主机端口（mTLS）
 
+      # ---------- 状态持久化 ----------
+      WRS_STATE_FILE: "/data/hosts.json"   # 主机列表记忆（重启后离线主机仍显示）
+
       # ---------- 证书 ----------
       WRS_CERT_DIR: /certs
       WRS_AUTO_CERTS: "true"                        # 缺失时自动生成；已有有效证书则原样复用
@@ -72,6 +74,7 @@ services:
       # WRS_HEARTBEAT_INTERVAL_S: "60"
     volumes:
       - ./certs:/certs      # 自动生成的 CA/证书落在这里，重启后复用（务必保留此目录）
+      - ./data:/data        # 主机列表持久化（重启后离线主机仍显示）
       # 可选：沿用旧的 YAML 配置（环境变量仍然优先）
       # - ./nas/config.yaml:/config/config.yaml:ro
       # 可选：把生效配置落盘便于检查（含 bcrypt 哈希），需取消下一行注释并配置 command

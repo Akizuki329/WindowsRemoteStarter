@@ -30,6 +30,17 @@ var (
 	ErrUnknownHost = errors.New("主机尚未报备")
 )
 
+// PersistedEntry 持久化的主机记录（仅非敏感信息：显示与反向下发选路用）。
+type PersistedEntry struct {
+	MAC         string    `json:"mac"`
+	Hostname    string    `json:"hostname"`
+	OSInfo      string    `json:"os"`
+	IPs         []string  `json:"ips"`
+	ListenPort  int       `json:"listen_port"`
+	PreferredIP string    `json:"preferred_ip"`
+	LastSeen    time.Time `json:"last_seen"`
+}
+
 // Event 主机最近一次状态事件。
 type Event struct {
 	Type string    `json:"type"`
@@ -215,6 +226,62 @@ func (r *Registry) SweepExpired(hostTTL, wakeTimeout time.Duration, now time.Tim
 	}
 }
 
+// Snapshot 导出持久化快照（全部主机，含离线）。
+func (r *Registry) Snapshot() []PersistedEntry {
+	r.mu.RLock()
+	list := make([]*Entry, 0, len(r.entries))
+	for _, e := range r.entries {
+		list = append(list, e)
+	}
+	r.mu.RUnlock()
+
+	sort.Slice(list, func(i, j int) bool { return list[i].MAC < list[j].MAC })
+	out := make([]PersistedEntry, 0, len(list))
+	for _, e := range list {
+		e.mu.RLock()
+		out = append(out, PersistedEntry{
+			MAC:         e.MAC,
+			Hostname:    e.Hostname,
+			OSInfo:      e.OSInfo,
+			IPs:         append([]string(nil), e.IPs...),
+			ListenPort:  e.ListenPort,
+			PreferredIP: e.preferredIP,
+			LastSeen:    e.LastSeen,
+		})
+		e.mu.RUnlock()
+	}
+	return out
+}
+
+// Restore 从持久化快照恢复主机记录（全部置为离线；报备/心跳后自动转在线）。
+func (r *Registry) Restore(list []PersistedEntry) {
+	now := time.Now()
+	for _, p := range list {
+		mac := config.NormalizeMAC(p.MAC)
+		if mac == "" {
+			continue
+		}
+		r.mu.Lock()
+		if _, exists := r.entries[mac]; exists {
+			r.mu.Unlock()
+			continue
+		}
+		e := &Entry{
+			MAC:         mac,
+			State:       StateOffline,
+			Hostname:    p.Hostname,
+			OSInfo:      p.OSInfo,
+			IPs:         append([]string(nil), p.IPs...),
+			ListenPort:  p.ListenPort,
+			preferredIP: p.PreferredIP,
+			LastSeen:    p.LastSeen,
+			LastEvent:   Event{Type: "restored", Time: now},
+		}
+		r.entries[mac] = e
+		r.mu.Unlock()
+	}
+}
+
 // View 生成主机列表快照（按 MAC 排序）。
 func (r *Registry) View() []HostView {
 	r.mu.RLock()
@@ -273,6 +340,20 @@ func (e *Entry) ListenAddrs() []string {
 		out = append(out, net.JoinHostPort(ip, strconv.Itoa(e.ListenPort)))
 	}
 	return out
+}
+
+// ListenPortValue 返回监听端口。
+func (e *Entry) ListenPortValue() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.ListenPort
+}
+
+// PreferredIPValue 返回记忆的可达 IP（空串表示无记忆）。
+func (e *Entry) PreferredIPValue() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.preferredIP
 }
 
 // SetPreferredIP 记录探测确认可达的 IP（反向下发优先使用）。
