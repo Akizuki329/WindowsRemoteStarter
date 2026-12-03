@@ -61,12 +61,12 @@ nas/
 
 ```bash
 # 1. 启动：证书和配置都可以自动生成，无需 config.yaml，也无需 hashpw
-WRS_AUTO_CERTS=true WRS_NAS_IP=192.168.3.201 \
+WRS_AUTO_CERTS=true WRS_NAS_IP=192.168.1.100 \
 WRS_ADMIN_PASSWORD=admin123 \
   go run ./cmd/server -config config.yaml
 
 # 2. 联调：另开终端模拟目标主机（Windows 服务未就绪时）
-go run ./scripts/simhost -nas https://192.168.3.201:8443 \
+go run ./scripts/simhost -nas https://192.168.1.100:8443 \
   -mac AA:BB:CC:DD:EE:01 -listen 127.0.0.1:15888
 # 然后浏览器登录前端 → 「待审批主机」面板点批准 → 主机自动上线
 ```
@@ -74,7 +74,7 @@ go run ./scripts/simhost -nas https://192.168.3.201:8443 \
 也可以继续使用 YAML（可选的旧方式）：
 
 ```bash
-bash scripts/gen-certs.sh ../certs nas.local 192.168.3.201,127.0.0.1
+bash scripts/gen-certs.sh ../certs nas.local 192.168.1.100,127.0.0.1
 cp config.example.yaml config.yaml
 go run scripts/hashpw.go admin        # 或改用 WRS_ADMIN_PASSWORD 环境变量
 go run ./cmd/server -config config.yaml

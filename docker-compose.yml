@@ -39,12 +39,13 @@ services:
       # 每天自动检查一次，剩余 < 5 天自动续签并热重载（无需重启容器）。
       # 主机端口 8444 不受影响，仍走 WRS 自签 mTLS。
       # 使用前提：域名解析到本 NAS（内网访问需路由器 hosts 或本地 hosts）。
-      # WRS_LE_ENABLE: "true"
-      # WRS_LE_DOMAIN: "test.mtsum.us"
-      # WRS_LE_EMAIL: "you@example.com"
-      # WRS_LE_CERT_DIR: /certs/le
-      # CF_DNS_API_TOKEN: "${WRS_CF_API_TOKEN:?启用 LE 时请在 .env 设置 WRS_CF_API_TOKEN}"
-      #   Cloudflare API Token：仅需 DNS 区域 Edit 权限（cf 控制台 → My Profile → API Tokens）
+      WRS_LE_ENABLE: "${WRS_LE_ENABLE:-false}"
+      WRS_LE_STAGING: "${WRS_LE_STAGING:-false}"   # 测试环境（流程验证用，浏览器不信任其证书）
+      WRS_LE_DOMAIN: "${WRS_LE_DOMAIN:-}"
+      WRS_LE_EMAIL: "${WRS_LE_EMAIL:-}"
+      WRS_LE_CERT_DIR: "${WRS_LE_CERT_DIR:-/certs/le}"
+      CF_DNS_API_TOKEN: "${WRS_CF_API_TOKEN:-}"     # Cloudflare API Token：仅需 DNS 区域 Edit 权限
+      CLOUDFLARE_DNS_API_TOKEN: "${WRS_CF_API_TOKEN:-}"   # lego 兼容别名
 
       # ---------- 端口 ----------
       WRS_LISTEN: ":8443"           # 管理端口
@@ -53,7 +54,7 @@ services:
       # ---------- 证书 ----------
       WRS_CERT_DIR: /certs
       WRS_AUTO_CERTS: "true"                        # 缺失时自动生成；已有有效证书则原样复用
-      WRS_NAS_IP: "${WRS_NAS_IP:-192.168.3.201}"    # 浏览器/主机访问 NAS 用的局域网 IP（写入证书 SAN）
+      WRS_NAS_IP: "${WRS_NAS_IP:-192.168.1.100}"    # 浏览器/主机访问 NAS 用的局域网 IP（写入证书 SAN）
       WRS_NAS_HOST: "${WRS_NAS_HOST:-nas.local}"    # 可选：域名 SAN
       # 想手动提供证书时：关闭自动生成，并改成容器内路径
       # WRS_AUTO_CERTS: "false"

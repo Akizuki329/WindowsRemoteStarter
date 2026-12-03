@@ -270,6 +270,60 @@ func TestDeleteHostRequiresAuth(t *testing.T) {
 	}
 }
 
+func TestShutdownUnknownHost(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/shutdown", "admin", "admin-pass",
+		map[string]any{})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("未报备主机关机应 404，得到 %d", resp.StatusCode)
+	}
+}
+
+func TestShutdownUnreachableHost(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.front.Close()
+	defer env.host.Close()
+	// 报备 IP 127.0.0.1:15888 但无监听 → 下发失败 502
+	regBody := map[string]any{"mac": testMAC,
+		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("注册 = %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/shutdown", "admin", "admin-pass",
+		map[string]any{})
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("主机不可达关机应 502，得到 %d", resp.StatusCode)
+	}
+}
+
+func TestRefreshProbeMarksOffline(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.front.Close()
+	defer env.host.Close()
+	regBody := map[string]any{"mac": testMAC,
+		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("注册 = %d", resp.StatusCode)
+	}
+	// ping 不通（无监听）→ 探测后置离线
+	resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/refresh", "admin", "admin-pass",
+		map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("探测 = %d", resp.StatusCode)
+	}
+	var out struct {
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	if out.State != "offline" {
+		t.Fatalf("探测失败应置 offline，得到 %q", out.State)
+	}
+}
+
 func TestHeartbeatFlow(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()

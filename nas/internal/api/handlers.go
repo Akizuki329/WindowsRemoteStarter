@@ -1,9 +1,13 @@
 package api
 
 import (
+	"fmt"
+	"log"
 	"net/http"
+	"time"
 
 	"wrs-nas/internal/config"
+	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
 	"wrs-nas/internal/wol"
 )
@@ -66,6 +70,69 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	go s.flushQueued(pathMAC)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleShutdown 下发关机/重启命令（Basic Auth）。下发成功后不自动改状态——
+// 由前端「刷新」主动探测确认结果（主机无回应即已关机）。
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	e := s.reg.Get(mac)
+	if e == nil {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+		return
+	}
+	addr, ok := e.ListenAddr()
+	if !ok {
+		writeErr(w, http.StatusConflict, codeHostOffline, "主机当前离线")
+		return
+	}
+	var body struct {
+		Reboot bool `json:"reboot"`
+	}
+	_ = decodeBody(r, &body)
+	cmdID := newCmdID()
+	msg := pusher.ShutdownMessage{CmdID: cmdID, Reboot: body.Reboot, TS: time.Now().Unix()}
+	status, err := s.pusher.SendShutdown(addr, msg)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, codePushFailed, "下发关机命令失败: "+err.Error())
+		return
+	}
+	if status != pusher.AckOK {
+		writeErr(w, http.StatusBadGateway, codePushFailed,
+			fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "cmd_id": cmdID,
+		"msg": "关机命令已送达，点击「刷新」确认结果（主机无回应即已关机）",
+	})
+}
+
+// handleRefreshHost 主动探测单台主机（Basic Auth）：ping 通 → online，不通 → offline。
+func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	e := s.reg.Get(mac)
+	if e == nil {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+		return
+	}
+	addr, ok := e.ListenAddr()
+	if !ok {
+		// 无监听地址（未报备过 IP/端口）→ 直接置离线
+		_ = s.reg.MarkOffline(mac)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "offline", "probed": false})
+		return
+	}
+	if err := s.pusher.Ping(addr); err != nil {
+		// 无回应：置离线（可能已关机）
+		s.reg.MarkOffline(mac)
+		log.Printf("探测 %s 失败（视为离线）: %v", mac, err)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "offline", "probed": true})
+		return
+	}
+	// 有回应：更新在线状态
+	_ = s.reg.Heartbeat(mac)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "online", "probed": true})
 }
 
 // handleDeleteHost 主动删除主机记录（前端管理操作）。

@@ -248,19 +248,56 @@
 
 主机报备成功后开启 HTTPS 监听端口，**要求客户端证书**（`RequireAndVerifyClientCert`，信任锚为下发的 CA）。NAS 作为客户端携带自己的证书连接，双方互相验证。
 
-- 端点：`POST https://<主机IP>:<listen_port>/api/v1/password`
-- 请求体：
+主机侧需要实现以下三个端点（`POST https://<主机IP>:<listen_port>/api/v1/...`）：
+
+### 7.1 POST /api/v1/password —— 密码下发
+
+请求体：
 
 ```json
 {"cmd_id": "550e8400-...", "username": "wrs-auto", "password": "...", "ts": 1796202485}
 ```
 
-- 响应 `200`：`{"cmd_id": "550e8400-...", "status": 0}`
+响应 `200`：`{"cmd_id": "550e8400-...", "status": 0}`
+
 - `status`：`0` 成功；`1` 解密失败；`2` 内部错误；`3` 密码过期。
 - 幂等：同一 `cmd_id` 仅处理一次；`ts` 供主机做时间窗校验（±60s 防重放，可选）。
-- Windows 侧实现建议：HTTP.SYS（`netsh http add sslcert ... clientcertnegotiation=enable`）承载该端点；联调期可用 `scripts/simhost` 模拟。
+- 实现要求：密码仅在内存中处理，经命名管道（DPAPI 加密）交给凭据提供程序，不落盘。
 
-## 8. curl 示例
+### 7.2 POST /api/v1/shutdown —— 关机/重启
+
+请求体：
+
+```json
+{"cmd_id": "550e8400-...", "reboot": false, "ts": 1796202485}
+```
+
+- `reboot`：`false` = 关机，`true` = 重启。
+- 响应 `200`：`{"cmd_id": "550e8400-...", "status": 0}`
+- 实现要求（Windows 服务，LocalSystem 账户，天然具备 SE_SHUTDOWN_NAME 特权）：
+  1. 校验 `cmd_id` 幂等与 `ts` 时间窗
+  2. **先回 ACK**（避免关机过快导致 ACK 丢失）
+  3. 调用 `InitiateSystemShutdownEx(NULL, NULL, 0, TRUE, reboot, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER)`
+- NAS 下发成功后**不自动标记离线**：由前端「刷新探测」确认结果（见 7.3）。
+
+### 7.3 POST /api/v1/ping —— 主动探测
+
+请求体：`{"ts": 0}`（任意）
+
+响应 `200`：`{"ok": true}`
+
+- 用途：前端「刷新探测」按钮 → NAS 对每台主机调用本端点。主机有回应 = 在线（更新 LastSeen）；无回应/连接失败 = 离线（如已关机）。
+
+## 8. 关机与状态确认流程
+
+```
+前端「关机」→ NAS POST /api/v1/hosts/{mac}/shutdown（Basic Auth）
+  → NAS mTLS 下发 /api/v1/shutdown → 主机 ACK → InitiateSystemShutdownEx 关机
+前端「刷新探测」→ NAS 对每台主机 POST /api/v1/ping
+  → 有回应：状态 online（说明没关掉）→ 无回应：状态 offline（已关机）
+```
+
+## 9. curl 示例
 
 ```bash
 # 健康检查

@@ -26,7 +26,7 @@ func testOptions(dir string) Options {
 		ServerCertPath: filepath.Join(dir, "nas.crt"),
 		ServerKeyPath:  filepath.Join(dir, "nas.key"),
 		Hosts:          []string{"nas.local"},
-		IPs:            []string{"192.168.3.201"},
+		IPs:            []string{"192.168.1.50"},
 	}
 }
 
@@ -83,12 +83,12 @@ func TestEnsureCreatesCAAndServerCert(t *testing.T) {
 	}
 	hasIP := false
 	for _, ip := range leaf.IPAddresses {
-		if ip.Equal(net.ParseIP("192.168.3.201")) {
+		if ip.Equal(net.ParseIP("192.168.1.50")) {
 			hasIP = true
 		}
 	}
 	if !hasIP {
-		t.Errorf("服务器证书缺少 IP SAN 192.168.3.201: %v", leaf.IPAddresses)
+		t.Errorf("服务器证书缺少 IP SAN 192.168.1.50: %v", leaf.IPAddresses)
 	}
 	hasClientAuth := false
 	for _, eku := range leaf.ExtKeyUsage {
@@ -142,7 +142,7 @@ func TestEnsureReissuesServerCertWhenSANChanges(t *testing.T) {
 	}
 	caBefore := readFile(t, opt.CACertPath)
 
-	opt.IPs = []string{"192.168.3.201", "10.0.0.8"}
+	opt.IPs = []string{"192.168.1.50", "10.0.0.8"}
 	created, err := Ensure(opt)
 	if err != nil {
 		t.Fatalf("SAN 变化后重新签发失败: %v", err)
@@ -237,7 +237,7 @@ func TestEnsurePreservesExternalCert(t *testing.T) {
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     []string{"nas.local"},
-		IPAddresses:  []net.IP{net.ParseIP("192.168.3.201")},
+		IPAddresses:  []net.IP{net.ParseIP("192.168.1.50")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {

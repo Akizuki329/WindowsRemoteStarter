@@ -40,6 +40,7 @@ const (
 // Manager LE 证书管理器。
 type Manager struct {
 	enabled bool
+	staging bool // true 时使用 LE Staging 环境（测试用，证书浏览器不信任、不限流）
 	domain  string
 	email   string
 	dir     string
@@ -49,8 +50,9 @@ type Manager struct {
 }
 
 // New 创建管理器（enabled=false 时所有操作均为空操作）。
-func New(enabled bool, domain, email, dir string) *Manager {
-	return &Manager{enabled: enabled, domain: domain, email: email, dir: dir}
+// staging=true 时使用 Let's Encrypt Staging 环境（仅流程验证，浏览器不信任其证书）。
+func New(enabled, staging bool, domain, email, dir string) *Manager {
+	return &Manager{enabled: enabled, staging: staging, domain: domain, email: email, dir: dir}
 }
 
 // Enabled 是否启用。
@@ -125,13 +127,20 @@ func (m *Manager) obtain(ctx context.Context) error {
 
 	cfg := lego.NewConfig(user)
 	cfg.Certificate.KeyType = certcrypto.RSA2048
+	if m.staging {
+		cfg.CADirURL = lego.LEDirectoryStaging
+		log.Printf("[le] 使用 Let's Encrypt Staging 环境（测试）")
+	}
 	client, err := lego.NewClient(cfg)
 	if err != nil {
 		return fmt.Errorf("创建 ACME 客户端失败: %w", err)
 	}
 
-	// Cloudflare DNS-01：Token 从 CF_DNS_API_TOKEN 环境变量读取（.env → compose environment）
+	// Cloudflare DNS-01：Token 从 CF_DNS_API_TOKEN / CLOUDFLARE_DNS_API_TOKEN 环境变量读取
 	cfCfg := cloudflare.NewDefaultConfig()
+	if cfCfg.AuthToken == "" {
+		cfCfg.AuthToken = firstEnv("CF_DNS_API_TOKEN", "CLOUDFLARE_DNS_API_TOKEN")
+	}
 	provider, err := cloudflare.NewDNSProviderConfig(cfCfg)
 	if err != nil {
 		return fmt.Errorf("初始化 Cloudflare DNS 提供者失败（请检查 CF_DNS_API_TOKEN）: %w", err)
@@ -165,7 +174,7 @@ func (m *Manager) obtain(ctx context.Context) error {
 	log.Printf("[le] 证书签发成功（%s）", m.domain)
 
 	// 落盘（供宿主机检查/备份；容器重启后从此处恢复）
-	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
 		return fmt.Errorf("创建证书目录失败: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(m.dir, certFileName), certRes.Certificate, 0o644); err != nil {
@@ -209,4 +218,14 @@ func daysLeft(cert *x509.Certificate) float64 {
 		return -1
 	}
 	return time.Until(cert.NotAfter).Hours() / 24
+}
+
+// firstEnv 返回第一个非空环境变量的值。
+func firstEnv(names ...string) string {
+	for _, n := range names {
+		if v := os.Getenv(n); v != "" {
+			return v
+		}
+	}
+	return ""
 }

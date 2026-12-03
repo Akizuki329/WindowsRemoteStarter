@@ -94,6 +94,8 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
   margin-bottom: 16px;
 }
 
+.toolbar-right { display: flex; align-items: center; gap: 10px; }
+
 .toolbar h2 { font-size: 18px; }
 
 .hosts { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 生成私有 CA 与 NAS 服务器证书（SAN 含域名与多个局域网 IP）
 # 用法: bash scripts/gen-certs.sh [输出目录] [NAS域名] [NAS IP列表(逗号分隔)]
-# 示例: bash scripts/gen-certs.sh ../certs nas.local 192.168.1.220,127.0.0.1
+# 示例: bash scripts/gen-certs.sh ../certs nas.local 192.168.1.100,127.0.0.1
 set -euo pipefail
 
 DIR="${1:-certs}"
