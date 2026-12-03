@@ -153,6 +153,29 @@ bool TrustCodeSigningCert(std::string& err) {
     return ok;
 }
 
+bool RegisterFirewallRule(std::string& err) {
+    std::wstring cmdline = L"netsh advfirewall firewall add rule name=\"WRS Host Listener\" dir=in action=allow protocol=TCP localport=" +
+                           std::to_wstring(kDefaultListenPort);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi)) {
+        err = "启动 netsh 失败（错误 " + std::to_string(GetLastError()) + "）";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (exitCode != 0) {
+        err = "防火墙规则添加失败（netsh 错误码 " + std::to_string(exitCode) + "）";
+        return false;
+    }
+    return true;
+}
+
 bool RegisterService(std::string& err) {
     std::wstring exe = QuoteExe();
     if (exe.empty()) { err = "未找到 WRSHostService.exe（请与 GUI 放同一目录，或安装到 Program Files\\WRS）"; return false; }

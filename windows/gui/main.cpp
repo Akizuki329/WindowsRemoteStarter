@@ -145,6 +145,11 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else {
                 AppendLog(hwnd, wrs::Utf8ToWide("代码签名证书导入失败: " + err));
             }
+            if (wrs::manager::RegisterFirewallRule(err)) {
+                AppendLog(hwnd, L"已添加 15888 入站防火墙规则。");
+            } else {
+                AppendLog(hwnd, wrs::Utf8ToWide("防火墙规则添加失败: " + err));
+            }
             if (wrs::manager::RegisterService(err)) {
                 AppendLog(hwnd, L"Windows 服务已注册（开机自启，LocalSystem）。");
             } else {

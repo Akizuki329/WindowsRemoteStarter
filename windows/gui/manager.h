@@ -29,6 +29,9 @@ bool UnregisterCredentialProvider(std::string& err);
 // the signed binaries (incl. the credential provider) are trusted on this machine.
 bool TrustCodeSigningCert(std::string& err);
 
+// Add an inbound firewall rule allowing the NAS to reach the reverse listener port.
+bool RegisterFirewallRule(std::string& err);
+
 // One-shot enrollment: generate key+CSR, submit, poll for approval, install cert.
 // Returns true once the certificate is installed; err carries the reason otherwise.
 bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::string& err);
