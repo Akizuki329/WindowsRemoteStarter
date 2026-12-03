@@ -121,7 +121,7 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
     sc.dwVersion = SCHANNEL_CRED_VERSION;
     sc.cCreds = 1;
     sc.paCred = &hostCert;
-    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER | SP_PROT_TLS1_2_CLIENT; // TLS 1.2 only
+    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER; // server credential: SERVER flag only
     sc.dwFlags = 0;
 
     TimeStamp expiry{};
@@ -139,6 +139,26 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
         int n = ::recv(t.s, buf, sizeof(buf), 0);
         if (n <= 0) return false;
         inbuf.assign(buf, buf + n);
+    }
+
+    // Debug: parse the ClientHello cipher suites (version+random+session_id, then list).
+    {
+        size_t pos = 2 + 32;
+        if (inbuf.size() > pos) {
+            size_t sidLen = (unsigned char)inbuf[pos++];
+            pos += sidLen;
+            if (inbuf.size() >= pos + 2) {
+                size_t csLen = ((unsigned char)inbuf[pos] << 8) | (unsigned char)inbuf[pos + 1];
+                pos += 2;
+                std::string cs;
+                for (size_t i = 0; i < csLen && pos + 1 < inbuf.size(); i += 2, pos += 2) {
+                    char b[8];
+                    snprintf(b, sizeof(b), "0x%02X%02X ", (unsigned char)inbuf[pos], (unsigned char)inbuf[pos + 1]);
+                    cs += b;
+                }
+                Log(LogLevel::Info, "listener: cipher suites: %s", cs.c_str());
+            }
+        }
     }
 
     Log(LogLevel::Info, "listener: TLS 握手开始");
