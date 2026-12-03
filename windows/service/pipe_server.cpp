@@ -122,6 +122,7 @@ DWORD WINAPI PipeServer::ThreadProc(LPVOID p) {
 }
 
 void PipeServer::Run() {
+    DWORD lastPipeError = 0;
     while (WaitForSingleObject(stopEvent_, 0) != WAIT_OBJECT_0) {
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(sa);
@@ -137,10 +138,15 @@ void PipeServer::Run() {
                                        1, 4096, 4096, 0, &sa);
         if (sd) LocalFree(sd);
         if (pipe == INVALID_HANDLE_VALUE) {
-            Log(LogLevel::Warn, "pipe: 创建命名管道失败 (%d)", GetLastError());
-            Sleep(1000);
+            DWORD e = GetLastError();
+            if (e != lastPipeError) {  // log only on change, avoid per-second spam
+                Log(LogLevel::Warn, "pipe: 创建命名管道失败 (%d)", e);
+                lastPipeError = e;
+            }
+            Sleep(5000);
             continue;
         }
+        lastPipeError = 0;
 
         // Wait for a client with a bounded timeout so we can observe stopEvent_.
         OVERLAPPED ov{};

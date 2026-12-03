@@ -249,6 +249,19 @@ static void LogV(LogLevel level, const wchar_t* text) {
 
     std::lock_guard<std::mutex> lk(g_logMutex);
     if (g_logFile.empty()) return;
+    // Rotate: if the log grows past ~2 MB, truncate it so it stays readable.
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (GetFileAttributesExW(g_logFile.c_str(), GetFileExInfoStandard, &fad)) {
+            LARGE_INTEGER sz;
+            sz.HighPart = fad.nFileSizeHigh;
+            sz.LowPart = fad.nFileSizeLow;
+            if (sz.QuadPart > 2 * 1024 * 1024) {
+                FILE* tf = _wfopen(g_logFile.c_str(), L"wb");
+                if (tf) fclose(tf);
+            }
+        }
+    }
     FILE* f = _wfopen(g_logFile.c_str(), L"ab");
     if (!f) return;
     // Write UTF-8 (with a BOM the first time the file is created) so the log
