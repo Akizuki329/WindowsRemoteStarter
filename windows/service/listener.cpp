@@ -129,7 +129,7 @@ SSL_CTX* LoadSslCtx() {
     return ctx;
 }
 
-void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver) {
+void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDLE serviceStopEvent) {
     int timeout = 10000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof(timeout));
@@ -153,6 +153,7 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver) {
     std::string responseBody = "{\"status\":2}";
     bool doShutdown = false;
     bool doReboot = false;
+    bool doStop = false;
 
     if (ReadHttpRequest(ssl, request)) {
         size_t lineEnd = request.find("\r\n");
@@ -216,6 +217,32 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver) {
         } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/ping") != std::string::npos) {
             statusCode = 200;
             responseBody = "{\"ok\":true}";
+        } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/stop") != std::string::npos) {
+            std::string cmdId;
+            long long ts = 0;
+            json::Value v;
+            std::string perr;
+            if (json::Value::Parse(body, v, &perr) && v.isObject()) {
+                if (const auto* c = v.find("cmd_id"); c && c->isString()) cmdId = c->asString();
+                if (const auto* c = v.find("ts"); c && c->isNumber()) ts = c->asInt();
+
+                long long now = (long long)time(nullptr);
+                bool expired = (ts != 0) && (now - ts > kReverseTsWindowSeconds || ts - now > kReverseTsWindowSeconds);
+                if (expired) {
+                    statusCode = 200;
+                    responseBody = "{\"cmd_id\":\"" + JsonEscape(cmdId) + "\",\"status\":3}";
+                } else if (cmdId.empty()) {
+                    statusCode = 200;
+                    responseBody = "{\"cmd_id\":\"\",\"status\":2}";
+                } else {
+                    statusCode = 200;
+                    responseBody = "{\"cmd_id\":\"" + JsonEscape(cmdId) + "\",\"status\":0}";
+                    doStop = true;
+                }
+            } else {
+                statusCode = 200;
+                responseBody = "{\"cmd_id\":\"\",\"status\":2}";
+            }
         }
     }
 
@@ -248,6 +275,12 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver) {
         BOOL ok = InitiateSystemShutdownExW(nullptr, nullptr, 0, TRUE, doReboot,
                                             SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER);
         if (!ok) Log(LogLevel::Error, "关机失败 (错误 %d)", GetLastError());
+    }
+
+    if (doStop) {
+        Log(LogLevel::Info, "收到急停命令，正在停止服务");
+        Sleep(500);
+        if (serviceStopEvent) SetEvent(serviceStopEvent);
     }
 }
 
@@ -309,7 +342,7 @@ void Listener::Run() {
 
         SOCKET c = accept(ls, nullptr, nullptr);
         if (c == INVALID_SOCKET) continue;
-        HandleConnection(c, ctx, receiver_);
+        HandleConnection(c, ctx, receiver_, serviceStopEvent_);
     }
 
     closesocket(ls);
@@ -320,10 +353,12 @@ void Listener::Run() {
 
 Listener::~Listener() { Stop(); }
 
-bool Listener::Start(int port, const std::string& /*hostThumbprint*/, IPasswordReceiver* receiver) {
+bool Listener::Start(int port, const std::string& /*hostThumbprint*/, IPasswordReceiver* receiver,
+                     HANDLE serviceStopEvent) {
     Stop();
     port_ = port;
     receiver_ = receiver;
+    serviceStopEvent_ = serviceStopEvent;
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     thread_ = CreateThread(nullptr, 0, ThreadProc, this, 0, nullptr);
     if (!thread_) return false;

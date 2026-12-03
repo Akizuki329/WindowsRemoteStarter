@@ -121,7 +121,7 @@ void RunServiceWorker(HANDLE stopEvent) {
                                    hbOut, err, &certError)) {
                 if (hbOut > 0) hbInterval = hbOut;
                 Log(LogLevel::Info, "报备成功 (heartbeat=%ds)，启动监听", hbInterval);
-                listener.Start(cfg.listen_port, thumbprint, &holder);
+                listener.Start(cfg.listen_port, thumbprint, &holder, stopEvent);
                 pipe.Start();
                 hbFails = 0;
                 lastHb = GetTickCount64();
