@@ -326,14 +326,27 @@ void HandleConnection(SOCKET s, const std::string& thumbprint, IPasswordReceiver
             }
         } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/shutdown") != std::string::npos) {
             std::string cmdId;
+            long long ts = 0;
             json::Value v;
             std::string perr;
             if (json::Value::Parse(body, v, &perr) && v.isObject()) {
                 if (const auto* c = v.find("cmd_id"); c && c->isString()) cmdId = c->asString();
                 if (const auto* c = v.find("reboot"); c && c->isBool()) doReboot = c->asBool();
-                statusCode = 200;
-                responseBody = "{\"cmd_id\":\"" + JsonEscape(cmdId) + "\",\"status\":0}";
-                doShutdown = true;
+                if (const auto* c = v.find("ts"); c && c->isNumber()) ts = c->asInt();
+
+                long long now = (long long)time(nullptr);
+                bool expired = (ts != 0) && (now - ts > kReverseTsWindowSeconds || ts - now > kReverseTsWindowSeconds);
+                if (expired) {
+                    statusCode = 200;
+                    responseBody = "{\"cmd_id\":\"" + JsonEscape(cmdId) + "\",\"status\":3}";
+                } else if (cmdId.empty()) {
+                    statusCode = 200;
+                    responseBody = "{\"cmd_id\":\"\",\"status\":2}";
+                } else {
+                    statusCode = 200;
+                    responseBody = "{\"cmd_id\":\"" + JsonEscape(cmdId) + "\",\"status\":0}";
+                    doShutdown = true;
+                }
             } else {
                 statusCode = 200;
                 responseBody = "{\"cmd_id\":\"\",\"status\":2}";
