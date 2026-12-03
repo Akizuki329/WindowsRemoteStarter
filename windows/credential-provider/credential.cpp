@@ -10,6 +10,28 @@
 #include <cwchar>
 
 #pragma comment(lib, "credui.lib")
+#pragma comment(lib, "secur32.lib")
+
+namespace {
+
+// Retrieve the "Negotiate" authentication package id (the CP sample uses this,
+// not 0, for ulAuthenticationPackage).
+ULONG GetNegotiatePackage() {
+    ULONG pkg = 0;
+    HANDLE lsa = nullptr;
+    if (LsaConnectUntrusted(&lsa) == 0) {
+        char name[] = "Negotiate";
+        LSA_STRING lsaname;
+        lsaname.Buffer = name;
+        lsaname.Length = (USHORT)strlen(name);
+        lsaname.MaximumLength = lsaname.Length + 1;
+        LsaLookupAuthenticationPackage(lsa, &lsaname, &pkg);
+        LsaDeregisterLogonProcess(lsa);
+    }
+    return pkg;
+}
+
+} // namespace
 
 CCredential::CCredential() = default;
 
@@ -95,12 +117,13 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
         return S_OK;
     }
 
-    // Build a KerbInteractiveUnlockLogon blob (Winlogon expects the LogonId field).
-    // Local account -> domain "." (Negotiate package rejects an empty domain).
-    const wchar_t kDot[] = L".";
-    size_t domBytes = sizeof(kDot);   // 2 wchar_t (incl. NUL)
-    size_t userBytes = (user.size() + 1) * sizeof(wchar_t);
-    size_t passBytes = (pass.size() + 1) * sizeof(wchar_t);
+    // Build a packed KerbInteractiveUnlockLogon (Microsoft sample format):
+    // UNICODE_STRING.Buffer holds a BYTE OFFSET into the blob, not a real pointer;
+    // strings are NOT null-terminated (Length == MaximumLength == bytes).
+    const std::wstring domain = L".";
+    size_t domBytes = domain.size() * sizeof(wchar_t);
+    size_t userBytes = user.size() * sizeof(wchar_t);
+    size_t passBytes = pass.size() * sizeof(wchar_t);
     size_t total = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON) + domBytes + userBytes + passBytes;
 
     KERB_INTERACTIVE_UNLOCK_LOGON* pkil =
@@ -112,24 +135,24 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
     // pkil->LogonId already {0,0} from SecureZeroMemory.
 
     BYTE* cur = reinterpret_cast<BYTE*>(pkil + 1);
-    pkil->Logon.LogonDomainName.Buffer = reinterpret_cast<PWSTR>(cur);
-    pkil->Logon.LogonDomainName.Length = sizeof(wchar_t);
+    pkil->Logon.LogonDomainName.Length = (USHORT)domBytes;
     pkil->Logon.LogonDomainName.MaximumLength = (USHORT)domBytes;
-    memcpy(cur, kDot, domBytes);
+    pkil->Logon.LogonDomainName.Buffer = reinterpret_cast<PWSTR>((size_t)(cur - reinterpret_cast<BYTE*>(pkil)));
+    memcpy(cur, domain.c_str(), domBytes);
     cur += domBytes;
 
-    pkil->Logon.UserName.Buffer = reinterpret_cast<PWSTR>(cur);
-    pkil->Logon.UserName.Length = (USHORT)(user.size() * sizeof(wchar_t));
+    pkil->Logon.UserName.Length = (USHORT)userBytes;
     pkil->Logon.UserName.MaximumLength = (USHORT)userBytes;
+    pkil->Logon.UserName.Buffer = reinterpret_cast<PWSTR>((size_t)(cur - reinterpret_cast<BYTE*>(pkil)));
     memcpy(cur, user.c_str(), userBytes);
     cur += userBytes;
 
-    pkil->Logon.Password.Buffer = reinterpret_cast<PWSTR>(cur);
-    pkil->Logon.Password.Length = (USHORT)(pass.size() * sizeof(wchar_t));
+    pkil->Logon.Password.Length = (USHORT)passBytes;
     pkil->Logon.Password.MaximumLength = (USHORT)passBytes;
+    pkil->Logon.Password.Buffer = reinterpret_cast<PWSTR>((size_t)(cur - reinterpret_cast<BYTE*>(pkil)));
     memcpy(cur, pass.c_str(), passBytes);
 
-    pcpcs->ulAuthenticationPackage = 0;
+    pcpcs->ulAuthenticationPackage = GetNegotiatePackage();
     pcpcs->clsidCredentialProvider = CLSID_WRSProvider;
     pcpcs->cbSerialization = (DWORD)total;
     pcpcs->rgbSerialization = reinterpret_cast<BYTE*>(pkil);
