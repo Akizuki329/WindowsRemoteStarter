@@ -121,7 +121,7 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
     sc.dwVersion = SCHANNEL_CRED_VERSION;
     sc.cCreds = 1;
     sc.paCred = &hostCert;
-    sc.grbitEnabledProtocols = 0; // system default (TLS 1.2 + 1.3); Go client may offer 1.3
+    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER | SP_PROT_TLS1_2_CLIENT;
     sc.dwFlags = 0;
 
     TimeStamp expiry{};
@@ -131,10 +131,18 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
 
     SecInvalidateHandle(&t.ctxt);
     DWORD ctxAttr = 0;
-    bool first = true;
     std::vector<char> inbuf;
 
+    // Server must read the client's ClientHello before the first security-context call.
+    {
+        char buf[16384];
+        int n = ::recv(t.s, buf, sizeof(buf), 0);
+        if (n <= 0) return false;
+        inbuf.assign(buf, buf + n);
+    }
+
     Log(LogLevel::Info, "listener: TLS 握手开始");
+    bool firstCall = true;
     for (int round = 0; round < 128; ++round) {
         DWORD req = ASC_REQ_MUTUAL_AUTH | ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_CONFIDENTIALITY |
                     ASC_REQ_STREAM | ASC_REQ_REPLAY_DETECT | ASC_REQ_SEQUENCE_DETECT;
@@ -154,10 +162,10 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
         outDesc.ulVersion = SECBUFFER_VERSION; outDesc.cBuffers = 1; outDesc.pBuffers = &outSec;
 
         SECURITY_STATUS sc = InitializeSecurityContextW(
-            &t.cred, first ? nullptr : &t.ctxt, nullptr, req, 0,
-            SECURITY_NATIVE_DREP, first ? nullptr : &inDesc, 0,
+            &t.cred, firstCall ? nullptr : &t.ctxt, nullptr, req, 0,
+            SECURITY_NATIVE_DREP, &inDesc, 0,
             &t.ctxt, &outDesc, &ctxAttr, &expiry);
-        first = false;
+        firstCall = false;
         Log(LogLevel::Info, "listener: TLS round %d sc=0x%08X out=%u in=%u",
             round, (unsigned)sc, (unsigned)(outSec.pvBuffer ? outSec.cbBuffer : 0), (unsigned)inbuf.size());
 
@@ -174,7 +182,6 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
             return remoteCert != nullptr;
         }
         if (sc == SEC_I_CONTINUE_NEEDED || sc == SEC_I_COMPLETE_AND_CONTINUE || sc == SEC_I_COMPLETE_NEEDED) {
-            inbuf.clear();
             char buf[16384];
             int n = ::recv(t.s, buf, sizeof(buf), 0);
             if (n <= 0) return false;
