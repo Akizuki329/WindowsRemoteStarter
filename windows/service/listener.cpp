@@ -121,8 +121,8 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
     sc.dwVersion = SCHANNEL_CRED_VERSION;
     sc.cCreds = 1;
     sc.paCred = &hostCert;
-    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER | SP_PROT_TLS1_2_CLIENT;
-    sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS;
+    sc.grbitEnabledProtocols = 0; // system default (TLS 1.2 + 1.3); Go client may offer 1.3
+    sc.dwFlags = 0;
 
     TimeStamp expiry{};
     if (AcquireCredentialsHandleW(nullptr, (SEC_WCHAR*)UNISP_NAME, SECPKG_CRED_INBOUND,
@@ -134,6 +134,7 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
     bool first = true;
     std::vector<char> inbuf;
 
+    Log(LogLevel::Info, "listener: TLS 握手开始");
     for (int round = 0; round < 128; ++round) {
         DWORD req = ASC_REQ_MUTUAL_AUTH | ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_CONFIDENTIALITY |
                     ASC_REQ_STREAM | ASC_REQ_REPLAY_DETECT | ASC_REQ_SEQUENCE_DETECT;
@@ -157,6 +158,8 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
             SECURITY_NATIVE_DREP, first ? nullptr : &inDesc, 0,
             &t.ctxt, &outDesc, &ctxAttr, &expiry);
         first = false;
+        Log(LogLevel::Info, "listener: TLS round %d sc=0x%08X out=%u in=%u",
+            round, (unsigned)sc, (unsigned)(outSec.pvBuffer ? outSec.cbBuffer : 0), (unsigned)inbuf.size());
 
         if (outSec.pvBuffer && outSec.cbBuffer > 0) {
             bool ok = SendAll(t.s, (const char*)outSec.pvBuffer, outSec.cbBuffer);
@@ -270,6 +273,7 @@ void HandleConnection(SOCKET s, const std::string& thumbprint, IPasswordReceiver
         closesocket(s);
         return;
     }
+    Log(LogLevel::Info, "listener: TLS 握手完成");
 
     // Validate the client cert: signed by our CA and currently valid.
     bool clientOk = false;
@@ -296,6 +300,7 @@ void HandleConnection(SOCKET s, const std::string& thumbprint, IPasswordReceiver
     if (ReadHttpRequest(tls, request)) {
         size_t lineEnd = request.find("\r\n");
         std::string firstLine = request.substr(0, lineEnd);
+        Log(LogLevel::Info, "listener: 收到请求 [%s]", firstLine.c_str());
         size_t hdrEnd = request.find("\r\n\r\n");
         std::string body = (hdrEnd == std::string::npos) ? "" : request.substr(hdrEnd + 4);
 
