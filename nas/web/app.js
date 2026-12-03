@@ -76,6 +76,54 @@ function showMain(user) {
   startPolling();
 }
 
+// ==================== 模态框与 Toast（替代原生 confirm/alert） ====================
+// 原生 confirm/alert 一旦被浏览器勾选"阻止对话框"会静默失效（按钮永久失灵），
+// 因此全部使用页面内自绘组件。
+const modalOverlay = document.getElementById('modalOverlay');
+const modalTitle = document.getElementById('modalTitle');
+const modalBody = document.getElementById('modalBody');
+const modalCancel = document.getElementById('modalCancel');
+const modalConfirm = document.getElementById('modalConfirm');
+const toastBox = document.getElementById('toastBox');
+
+let modalOnConfirm = null;
+
+function showModal({ title, bodyHTML, confirmText = '确认', danger = true, onConfirm }) {
+  modalTitle.textContent = title;
+  modalBody.innerHTML = bodyHTML;
+  modalConfirm.textContent = confirmText;
+  modalConfirm.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  modalOnConfirm = onConfirm;
+  modalOverlay.hidden = false;
+}
+
+function closeModal() {
+  modalOverlay.hidden = true;
+  modalOnConfirm = null;
+}
+
+modalCancel.onclick = closeModal;
+modalOverlay.onclick = ev => { if (ev.target === modalOverlay) closeModal(); };
+modalConfirm.onclick = () => {
+  const fn = modalOnConfirm;
+  closeModal();
+  if (fn) fn();
+};
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && !modalOverlay.hidden) closeModal();
+});
+
+function showToast(msg, type = 'info') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + type;
+  t.textContent = msg;
+  toastBox.appendChild(t);
+  setTimeout(() => {
+    t.classList.add('toast-out');
+    setTimeout(() => t.remove(), 300);
+  }, 3000);
+}
+
 // ==================== 轮询 ====================
 let pollTimer = null;
 let formState = null; // 重渲染时保留密码表单输入
@@ -162,9 +210,10 @@ async function approveEnrollment(mac, btn) {
   btn.disabled = true;
   try {
     await api(`/api/v1/hosts/enrollments/${encodeURIComponent(mac)}/approve`, { method: 'POST' });
+    showToast(`${mac} 已批准，主机将自动领取证书`, 'ok');
     await refreshEnrollments();
   } catch (e) {
-    alert('批准失败：' + e.message);
+    showToast('批准失败：' + e.message, 'err');
     btn.disabled = false;
   }
 }
@@ -173,9 +222,10 @@ async function rejectEnrollment(mac, btn) {
   btn.disabled = true;
   try {
     await api(`/api/v1/hosts/enrollments/${encodeURIComponent(mac)}/reject`, { method: 'POST' });
+    showToast(`${mac} 已拒绝`, 'ok');
     await refreshEnrollments();
   } catch (e) {
-    alert('拒绝失败：' + e.message);
+    showToast('拒绝失败：' + e.message, 'err');
     btn.disabled = false;
   }
 }
@@ -419,36 +469,69 @@ async function submitLogin(mac, form) {
 }
 
 async function deleteHost(mac, btn) {
-  if (!confirm(`确定删除主机 ${mac}？\n删除后该主机再次开机报备时会重新出现在列表。`)) return;
-  btn.disabled = true;
-  try {
-    await api(`/api/v1/hosts/${encodeURIComponent(mac)}`, { method: 'DELETE' });
-    await refreshHosts();
-  } catch (e) {
-    alert('删除失败：' + e.message);
-    btn.disabled = false;
-  }
+  const card = btn.closest('.host-card');
+  const name = card.querySelector('.host-head strong').textContent;
+  showModal({
+    title: '删除主机',
+    bodyHTML: `
+      <p>确定删除 <strong>${escapeHtml(name)}</strong>（<code>${escapeHtml(mac)}</code>）？</p>
+      <p class="muted">删除后该主机再次开机报备时会重新出现在列表；已签发的证书不受影响。</p>
+    `,
+    confirmText: '删除',
+    danger: true,
+    onConfirm: async () => {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> 删除中…';
+      try {
+        await api(`/api/v1/hosts/${encodeURIComponent(mac)}`, { method: 'DELETE' });
+        showToast(`${name} 已删除`, 'ok');
+        await refreshHosts();
+      } catch (e) {
+        btn.textContent = '删除';
+        btn.disabled = false;
+        showToast('删除失败：' + e.message, 'err');
+      }
+    },
+  });
 }
 
 async function shutdownHost(mac, btn) {
-  if (!confirm(`确定关闭主机 ${mac}？\n命令送达后主机将立即关机。`)) return;
-  const result = btn.parentElement.querySelector('.action-result');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> 关机中…';
-  result.textContent = '';
-  try {
-    const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/shutdown`, {
-      method: 'POST',
-      body: '{}',
-    });
-    btn.textContent = '关机';
-    result.textContent = '✅ ' + (data.msg || '关机命令已送达，点击「刷新探测」确认结果');
-  } catch (e) {
-    btn.textContent = '关机';
-    result.textContent = '❌ 关机失败：' + e.message;
-  } finally {
-    btn.disabled = false;
-  }
+  const card = btn.closest('.host-card');
+  const name = card.querySelector('.host-head strong').textContent;
+  showModal({
+    title: '关闭主机',
+    bodyHTML: `
+      <p>目标主机：<strong>${escapeHtml(name)}</strong>（<code>${escapeHtml(mac)}</code>）</p>
+      <label class="radio-row"><input type="radio" name="shutdown-mode" value="shutdown" checked> 关机</label>
+      <label class="radio-row"><input type="radio" name="shutdown-mode" value="reboot"> 重启</label>
+      <p class="muted">命令送达后主机立即执行；完成后点「刷新探测」确认结果。</p>
+    `,
+    confirmText: '执行',
+    danger: true,
+    onConfirm: async () => {
+      const checked = modalBody.querySelector('input[name="shutdown-mode"]:checked');
+      const mode = checked ? checked.value : 'shutdown';
+      const result = btn.parentElement.querySelector('.action-result');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> ' + (mode === 'reboot' ? '重启中…' : '关机中…');
+      result.textContent = '';
+      try {
+        const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/shutdown`, {
+          method: 'POST',
+          body: JSON.stringify({ reboot: mode === 'reboot' }),
+        });
+        btn.textContent = '关机';
+        result.textContent = '✅ ' + (data.msg || '命令已送达，点击「刷新探测」确认结果');
+        showToast(`${name}：${mode === 'reboot' ? '重启' : '关机'}命令已送达`, 'ok');
+      } catch (e) {
+        btn.textContent = '关机';
+        result.textContent = '❌ ' + e.message;
+        showToast('关机失败：' + e.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    },
+  });
 }
 
 // 主动探测：对每台主机发 ping（有回应=在线/无回应=已关机），更新状态
