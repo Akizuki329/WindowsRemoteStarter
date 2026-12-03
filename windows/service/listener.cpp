@@ -233,8 +233,21 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver) {
     if (doShutdown) {
         Log(LogLevel::Info, "收到%s命令，正在执行", doReboot ? "重启" : "关机");
         Sleep(500);
-        InitiateSystemShutdownExW(nullptr, nullptr, 0, TRUE, doReboot,
-                                  SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER);
+        // Enable SE_SHUTDOWN_NAME (InitiateSystemShutdownEx requires it; a console
+        // process may have it present but not enabled).
+        HANDLE tok = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+            TOKEN_PRIVILEGES tp{};
+            if (LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
+                tp.PrivilegeCount = 1;
+                tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+                AdjustTokenPrivileges(tok, FALSE, &tp, 0, nullptr, nullptr);
+            }
+            CloseHandle(tok);
+        }
+        BOOL ok = InitiateSystemShutdownExW(nullptr, nullptr, 0, TRUE, doReboot,
+                                            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER);
+        if (!ok) Log(LogLevel::Error, "关机失败 (错误 %d)", GetLastError());
     }
 }
 
