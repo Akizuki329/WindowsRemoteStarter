@@ -36,6 +36,9 @@ bool DeleteHostCertificate(const std::string& mac);
 // (not expired); used by the service state machine to decide enroll vs. register.
 bool HasValidHostCertificate(const std::string& mac);
 
+// True if the OpenSSL listener PEM files (host-cert/host-key/ca) exist in the data dir.
+bool HasListenerPemFiles();
+
 // Extract the base64 DER body from a PEM blob ("-----BEGIN X-----" ... "-----END X-----").
 std::string PemToBase64(const std::string& pem, const char* label);
 

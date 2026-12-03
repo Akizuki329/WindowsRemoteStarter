@@ -344,6 +344,15 @@ bool EnrollAndInstall(const std::string& mac,
     return true;
 }
 
+bool HasListenerPemFiles() {
+    std::wstring dir = GetDataDirectory();
+    for (const wchar_t* name : { L"host-cert.pem", L"host-key.pem", L"ca.pem" }) {
+        if (GetFileAttributesW((dir + L"\\" + name).c_str()) == INVALID_FILE_ATTRIBUTES)
+            return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // store queries
 // ---------------------------------------------------------------------------

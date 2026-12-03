@@ -58,6 +58,12 @@ void RunServiceWorker(HANDLE stopEvent) {
 
     std::string thumbprint;
     bool haveCert = crypto::FindHostCertificate(mac, thumbprint);
+    if (haveCert && !crypto::HasListenerPemFiles()) {
+        // Cert installed by an older flow without PEM files for the OpenSSL listener.
+        // Re-enroll to regenerate them (deletes the old cert + installs a fresh one).
+        Log(LogLevel::Info, "证书存在但监听器 PEM 文件缺失，重新申请");
+        haveCert = false;
+    }
 
     enum class State { Enrolling, Registering, Registered };
     State st = haveCert ? State::Registering : State::Enrolling;
