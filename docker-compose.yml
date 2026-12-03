@@ -1,3 +1,11 @@
+# WRS NAS 服务（Docker）
+#
+# 启动步骤：
+#   1. cp .env.example .env    # 填管理员密码与 NAS 局域网 IP（也可直接改下面的 environment）
+#   2. docker compose up -d --build
+#
+# 首次启动会自动生成私有 CA 与 NAS 服务器证书（写入 ./certs），
+# 并直接根据环境变量生成运行配置：宿主机不需要安装 Go，也不需要手工准备 config.yaml。
 services:
   wrs-nas:
     build:
@@ -6,14 +14,46 @@ services:
     container_name: wrs-nas
     restart: unless-stopped
     ports:
-      - "8443:8443"      # HTTPS API + 前端（可改宿主机端口）
+      - "8443:8443"      # HTTPS API + 前端
       - "9:9/udp"        # WOL 魔术包发送
+    environment:
+      # ---------- 管理员账号 ----------
+      # 明文密码在容器启动时用 bcrypt 哈希，不会写入磁盘。
+      WRS_ADMIN_USER: ${WRS_ADMIN_USER:-admin}
+      WRS_ADMIN_PASSWORD: "${WRS_ADMIN_PASSWORD:?请在 .env 或此处设置 WRS_ADMIN_PASSWORD}"
+      # 已有 bcrypt 哈希时，注释掉上一行并改用下面一行（注意：哈希较长，建议放 config.yaml 或用 *_FILE）：
+      # WRS_ADMIN_PASSWORD_HASH: "$2a$10$......"
+      # 也可用 Docker secret / 挂载文件：WRS_ADMIN_PASSWORD_FILE=/run/secrets/wrs_admin_password
+
+      # ---------- 证书 ----------
+      WRS_CERT_DIR: /certs
+      WRS_AUTO_CERTS: "true"                        # 缺失时自动生成；已有有效证书则原样复用
+      WRS_NAS_IP: "${WRS_NAS_IP:-192.168.3.201}"    # 浏览器/主机访问 NAS 用的局域网 IP（写入证书 SAN）
+      WRS_NAS_HOST: "${WRS_NAS_HOST:-nas.local}"    # 可选：域名 SAN
+      # 想手动提供证书时：关闭自动生成，并改成容器内路径
+      # WRS_AUTO_CERTS: "false"
+      # WRS_TLS_CERT: /certs/nas.crt
+      # WRS_TLS_KEY: /certs/nas.key
+      # WRS_CA_CERT: /certs/ca.crt
+      # WRS_CA_KEY: /certs/ca.key
+
+      # 可选：超时/有效期参数（秒）
+      # WRS_ENROLL_TIMEOUT_S: "60"
+      # WRS_HOST_CERT_VALIDITY_S: "31536000"
+      # WRS_WAKE_TIMEOUT_S: "300"
+      # WRS_PASSWORD_TTL_S: "300"
+      # WRS_HOST_TTL_S: "120"
+      # WRS_HEARTBEAT_INTERVAL_S: "60"
     volumes:
-      - ./nas/config.yaml:/config/config.yaml:ro
-      - ./certs:/certs:ro
+      - ./certs:/certs      # 自动生成的 CA/证书落在这里，重启后复用（务必保留此目录）
+      # 可选：沿用旧的 YAML 配置（环境变量仍然优先）
+      # - ./nas/config.yaml:/config/config.yaml:ro
+      # 可选：把生效配置落盘便于检查（含 bcrypt 哈希），需取消下一行注释并配置 command
+      # - ./config:/config
+    # 可选：配合 ./config 挂载，把生效配置写到 /config/config.yaml
+    # command: ["-write-config", "/config/config.yaml"]
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    # 注意：运行镜像为 scratch（无 shell），如需容器健康检查，
-    # 请在宿主机上探测 https://<NAS>:8443/healthz 或改用 distroless 镜像。
+    # 运行镜像为 scratch（无 shell），健康检查请在宿主机探测 https://<NAS>:8443/healthz

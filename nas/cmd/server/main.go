@@ -6,12 +6,14 @@ import (
 	"crypto/tls"
 	"flag"
 	"log"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"wrs-nas/internal/api"
 	"wrs-nas/internal/ca"
+	"wrs-nas/internal/certs"
 	"wrs-nas/internal/config"
 	"wrs-nas/internal/enrollment"
 	"wrs-nas/internal/passwordq"
@@ -21,13 +23,49 @@ import (
 )
 
 func main() {
-	cfgPath := flag.String("config", "config.yaml", "配置文件路径")
+	cfgPath := flag.String("config", "config.yaml", "配置文件路径（文件不存在时从 WRS_* 环境变量构建）")
+	writeCfgPath := flag.String("write-config", "", "把生效配置写入该路径（含 bcrypt 哈希，便于检查/复用；为空则不写）")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Fatalf("配置加载失败: %v", err)
 	}
+
+	// Docker 部署：证书缺失时自动生成（CA + NAS 证书），已有有效证书则原样复用。
+	if cfg.AutoCerts {
+		if len(cfg.CertIPs) == 0 {
+			log.Printf("提示: 未设置 WRS_NAS_IP，自动生成的证书只含 localhost/127.0.0.1；请填 NAS 的局域网 IP，否则浏览器会报证书不匹配")
+		}
+		created, err := certs.Ensure(certs.Options{
+			CACertPath:     cfg.CA.Cert,
+			CAKeyPath:      cfg.CA.Key,
+			ServerCertPath: cfg.Server.TLSCert,
+			ServerKeyPath:  cfg.Server.TLSKey,
+			Hosts:          cfg.CertHosts,
+			IPs:            cfg.CertIPs,
+			Validity:       certs.DefaultValidity,
+		})
+		if err != nil {
+			log.Fatalf("自动生成证书失败: %v", err)
+		}
+		if created {
+			log.Printf("证书已就绪：CA=%s，服务器证书=%s（浏览器需信任 ca.crt）", cfg.CA.Cert, cfg.Server.TLSCert)
+		}
+	}
+
+	if *writeCfgPath != "" {
+		data, err := cfg.Marshal()
+		if err != nil {
+			log.Fatalf("生成配置失败: %v", err)
+		}
+		if err := os.WriteFile(*writeCfgPath, data, 0o600); err != nil {
+			log.Fatalf("写入配置 %s 失败: %v", *writeCfgPath, err)
+		}
+		log.Printf("已将生效配置写入 %s（含 bcrypt 哈希，请妥善保管）", *writeCfgPath)
+	}
+
+	log.Printf("配置就绪：HTTPS 监听 %s，管理用户 %d 个", cfg.Server.Listen, len(cfg.Auth.Users))
 
 	// 私有 CA（签发主机证书 + 验证主机客户端证书）
 	caMgr, err := ca.Load(cfg.CA.Cert, cfg.CA.Key)

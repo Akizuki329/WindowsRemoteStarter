@@ -24,17 +24,32 @@
 
 ## 快速部署
 
-### 1. 部署 NAS（Docker）
+### 1. 部署 NAS（Docker，宿主机无需安装 Go/OpenSSL）
+
+镜像首次启动时会自动生成私有 CA 与 NAS 服务器证书，并直接根据环境变量生成运行配置——
+不再需要手工复制 `config.yaml`，也不需要运行 `go run scripts/hashpw.go` 生成密码哈希：
 
 ```bash
-# 在仓库根目录
-bash nas/scripts/gen-certs.sh certs nas.local 192.168.1.220    # 生成私有 CA + NAS 证书（第三个参数填 NAS 局域网 IP）
-cp nas/config.example.yaml nas/config.yaml                     # 填证书路径 + 生成管理员密码哈希
-# 管理员密码哈希： go run nas/scripts/hashpw.go admin
+cp .env.example .env          # 填管理员密码与 NAS 局域网 IP（也可以直接改 docker-compose.yml）
 docker compose up -d --build
 ```
 
-浏览器访问 `https://<NAS_IP>:8443`，信任 `certs/ca.crt`（自签证书告警），用配置里的账号登录。
+`docker-compose.yml` 中可直接填写的环境变量：
+
+| 变量 | 说明 |
+|---|---|
+| `WRS_ADMIN_USER` / `WRS_ADMIN_PASSWORD` | 前端登录账号；明文密码在容器启动时用 bcrypt 哈希，不落盘 |
+| `WRS_ADMIN_PASSWORD_HASH` | 可选，直接提供 bcrypt 哈希（与明文密码二选一） |
+| `WRS_NAS_IP` / `WRS_NAS_HOST` | NAS 的局域网 IP / 域名，写入证书 SAN（浏览器与 Windows 主机都用它访问） |
+| `WRS_CERT_DIR` | 证书目录（默认 `/certs`，对应 `./certs` 挂载） |
+| `WRS_AUTO_CERTS` | 默认 `true`：证书缺失时自动生成，已有有效证书不覆盖 |
+
+浏览器访问 `https://<NAS_IP>:8443`，信任 `certs/ca.crt`（自签证书告警），用配置的账号登录。
+容器把生成的 CA/证书写到 `./certs`，**请保留该目录**（删除后主机会因 CA 变更需要重新审批）。
+
+> 已有证书时直接放进 `certs/` 即可（例如 `bash nas/scripts/gen-certs.sh certs nas.local <NAS_IP>`）；
+> 自动生成只重签本私有 CA 管理的证书，非本 CA 签发的外部证书（如 Let's Encrypt）原样保留。
+> 也可以设置 `WRS_AUTO_CERTS=false` 并自行指定 `WRS_TLS_CERT` / `WRS_TLS_KEY` / `WRS_CA_CERT` / `WRS_CA_KEY`。
 
 ### 2. 部署 Windows 目标主机
 
@@ -80,7 +95,8 @@ cmake --build build/out --config Release
 ├── windows/        # Windows 目标主机：服务 + GUI + 凭据提供程序
 ├── docs/           # 设计文档 + 接口文档
 ├── docker-compose.yml
-└── certs/          # 私有 CA 与 NAS 证书（gen-certs.sh 生成，不提交）
+├── .env.example    # Docker 部署环境变量模板（管理员密码 / NAS IP）
+└── certs/          # 私有 CA 与 NAS 证书（容器自动生成或 gen-certs.sh 生成，不提交）
 ```
 
 ## 版本

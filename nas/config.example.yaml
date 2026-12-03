@@ -1,25 +1,41 @@
 # WRS NAS 服务配置示例
-# 复制为 config.yaml 并按实际环境修改
+# 复制为 config.yaml 后按实际环境修改；也可以完全不使用本文件：
+# Docker 部署时通过环境变量（WRS_*）提供配置即可，见 docker-compose.yml / nas/README.md。
+# 优先级：环境变量 > 本文件 > 内置默认值。
 # 注意：主机信息不在此配置——主机开机后主动反向报备并驻留内存（见设计文档）
 
 server:
   listen: ":8443"
-  tls_cert: "/certs/nas.crt"   # 运行 scripts/gen-certs.sh 生成
-  tls_key: "/certs/nas.key"
+  tls_cert: "/certs/nas.crt"   # 可用 WRS_TLS_CERT 覆盖
+  tls_key: "/certs/nas.key"    # 可用 WRS_TLS_KEY 覆盖
 
 ca:
-  # 私有 CA：用于审批签发主机证书 + mTLS 双向验证（gen-certs.sh 生成的 ca.crt/ca.key）
-  cert: "/certs/ca.crt"
-  key: "/certs/ca.key"
+  # 私有 CA：用于审批签发主机证书 + mTLS 双向验证
+  cert: "/certs/ca.crt"        # 可用 WRS_CA_CERT 覆盖
+  key: "/certs/ca.key"         # 可用 WRS_CA_KEY 覆盖
 
 auth:
-  users:
-    # 用 go run scripts/hashpw.go <用户名> 生成 bcrypt 哈希后替换下面的占位符
-    admin: "$2a$10$REPLACE_WITH_BCRYPT_HASH"
+  users: {}
+  # 方式 A（Docker 推荐）：这里留空，启动时设置环境变量
+  #   WRS_ADMIN_USER=admin  WRS_ADMIN_PASSWORD=明文密码
+  #   容器会用 bcrypt 在内存中生成哈希，无需宿主机安装 Go。
+  #
+  # 方式 B（直接写 YAML）：填入 bcrypt 哈希，用户名任意：
+  #   admin: "$2a$10$REPLACE_WITH_BCRYPT_HASH"
+  #   哈希可用 go run scripts/hashpw.go <用户名> 生成。
+  #
+  # 若环境变量与本段同时存在：环境变量会覆盖同名用户；请确保本段中的哈希都有效。
 
-enroll_timeout_s: 60         # 证书申请长连接等待审批的窗口（秒）
-host_cert_validity_s: 31536000  # 签发主机证书有效期（秒），默认 1 年
-wake_timeout_s: 300          # 亮机后等待报备的超时（秒）
-password_ttl_s: 300          # 暂存密码 TTL（秒）
-host_ttl_s: 120              # 主机心跳 TTL（秒）
-heartbeat_interval_s: 60     # 下发给主机的心跳间隔建议（秒）
+# ---- 证书自动生成（Docker 首次启动）----
+# 启用后，缺失的证书会在启动时自动生成；已存在的有效证书不会被覆盖。
+# auto_certs: true
+# cert_dir: "/certs"                 # 证书路径留空时以此为默认目录（WRS_CERT_DIR）
+# cert_hosts: ["nas.local"]          # 域名 SAN（WRS_NAS_HOST）
+# cert_ips: ["192.168.3.201"]        # 局域网 IP SAN（WRS_NAS_IP），务必填对
+
+enroll_timeout_s: 60             # 证书申请长连接等待审批的窗口（秒）
+host_cert_validity_s: 31536000   # 签发主机证书有效期（秒），默认 1 年
+wake_timeout_s: 300              # 亮机后等待报备的超时（秒）
+password_ttl_s: 300              # 暂存密码 TTL（秒）
+host_ttl_s: 120                  # 主机心跳 TTL（秒）
+heartbeat_interval_s: 60         # 下发给主机的心跳间隔建议（秒）

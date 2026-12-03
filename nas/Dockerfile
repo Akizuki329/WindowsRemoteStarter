@@ -10,4 +10,5 @@ FROM scratch
 COPY --from=build /out/wrs-nas /wrs-nas
 EXPOSE 8443
 EXPOSE 9/udp
+# -config 指向的文件可以不存在：此时从 WRS_* 环境变量构建配置（见仓库根目录 docker-compose.yml）。
 ENTRYPOINT ["/wrs-nas", "-config", "/config/config.yaml"]
