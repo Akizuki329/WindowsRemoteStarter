@@ -95,31 +95,33 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
         return S_OK;
     }
 
-    // Build a KerbInteractiveLogon blob (local account -> empty domain).
-    // Verified by login_demo.exe via LsaLogonUser (empty domain + bare username works).
+    // Build a KerbInteractiveUnlockLogon blob (Winlogon expects the LogonId field).
+    // Local account -> empty domain; LogonId = {0,0} for a fresh logon.
     size_t userBytes = (user.size() + 1) * sizeof(wchar_t);
     size_t passBytes = (pass.size() + 1) * sizeof(wchar_t);
-    size_t total = sizeof(KERB_INTERACTIVE_LOGON) + userBytes + passBytes;
+    size_t total = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON) + userBytes + passBytes;
 
-    KERB_INTERACTIVE_LOGON* pkil = static_cast<KERB_INTERACTIVE_LOGON*>(CoTaskMemAlloc(total));
+    KERB_INTERACTIVE_UNLOCK_LOGON* pkil =
+        static_cast<KERB_INTERACTIVE_UNLOCK_LOGON*>(CoTaskMemAlloc(total));
     if (!pkil) return E_OUTOFMEMORY;
     SecureZeroMemory(pkil, total);
 
-    pkil->MessageType = KerbInteractiveLogon;
-    pkil->LogonDomainName.Length = 0;
-    pkil->LogonDomainName.MaximumLength = 0;
-    pkil->LogonDomainName.Buffer = nullptr;
+    pkil->Logon.MessageType = KerbInteractiveLogon;
+    pkil->Logon.LogonDomainName.Length = 0;
+    pkil->Logon.LogonDomainName.MaximumLength = 0;
+    pkil->Logon.LogonDomainName.Buffer = nullptr;
+    // pkil->LogonId already {0,0} from SecureZeroMemory.
 
     BYTE* cur = reinterpret_cast<BYTE*>(pkil + 1);
-    pkil->UserName.Buffer = reinterpret_cast<PWSTR>(cur);
-    pkil->UserName.Length = (USHORT)(user.size() * sizeof(wchar_t));
-    pkil->UserName.MaximumLength = (USHORT)userBytes;
+    pkil->Logon.UserName.Buffer = reinterpret_cast<PWSTR>(cur);
+    pkil->Logon.UserName.Length = (USHORT)(user.size() * sizeof(wchar_t));
+    pkil->Logon.UserName.MaximumLength = (USHORT)userBytes;
     memcpy(cur, user.c_str(), userBytes);
     cur += userBytes;
 
-    pkil->Password.Buffer = reinterpret_cast<PWSTR>(cur);
-    pkil->Password.Length = (USHORT)(pass.size() * sizeof(wchar_t));
-    pkil->Password.MaximumLength = (USHORT)passBytes;
+    pkil->Logon.Password.Buffer = reinterpret_cast<PWSTR>(cur);
+    pkil->Logon.Password.Length = (USHORT)(pass.size() * sizeof(wchar_t));
+    pkil->Logon.Password.MaximumLength = (USHORT)passBytes;
     memcpy(cur, pass.c_str(), passBytes);
 
     pcpcs->ulAuthenticationPackage = 0;
