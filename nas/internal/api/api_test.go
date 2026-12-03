@@ -270,6 +270,17 @@ func TestDeleteHostRequiresAuth(t *testing.T) {
 	}
 }
 
+func TestStopUnknownHost(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/stop", "admin", "admin-pass",
+		map[string]any{})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("未报备主机急停应 404，得到 %d", resp.StatusCode)
+	}
+}
+
 func TestShutdownUnknownHost(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()

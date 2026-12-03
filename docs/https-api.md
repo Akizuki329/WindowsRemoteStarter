@@ -281,7 +281,24 @@
   3. 调用 `InitiateSystemShutdownEx(NULL, NULL, 0, TRUE, reboot, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER)`
 - NAS 下发成功后**不自动标记离线**：由前端「刷新探测」确认结果（见 7.3）。
 
-### 7.3 POST /api/v1/ping —— 主动探测
+### 7.3 POST /api/v1/stop —— 服务急停
+
+请求体：
+
+```json
+{"cmd_id": "550e8400-...", "ts": 1796202485}
+```
+
+响应 `200`：`{"cmd_id": "550e8400-...", "status": 0}`
+
+- 实现要求（Windows 服务）：
+  1. 校验 `cmd_id` 幂等与 `ts` 时间窗
+  2. **先回 ACK**
+  3. 经 SCM **正常停止整个进程**：`OpenService(SCM, 服务名, SERVICE_STOP)` + `ControlService(hSvc, SERVICE_CONTROL_STOP, ...)` → ServiceMain 走正常停止流程（报告 SERVICE_STOPPED）
+- **正常停止不触发失败重启**（SCM 的 SC_ACTION_RESTART 仅对异常退出生效）——急停后服务保持停止，直到主机重启（SERVICE_AUTO_START）或本机手动 `sc start`
+- 停止后监听端口关闭，NAS 探测不可达，主机转离线
+
+### 7.4 POST /api/v1/ping —— 主动探测
 
 请求体：`{"ts": 0}`（任意）
 
@@ -289,13 +306,17 @@
 
 - 用途：前端「刷新探测」按钮 → NAS 对每台主机调用本端点。主机有回应 = 在线（更新 LastSeen）；无回应/连接失败 = 离线（如已关机）。
 
-## 8. 关机与状态确认流程
+## 8. 关机 / 急停与状态确认流程
 
 ```
 前端「关机」→ NAS POST /api/v1/hosts/{mac}/shutdown（Basic Auth）
   → NAS mTLS 下发 /api/v1/shutdown → 主机 ACK → InitiateSystemShutdownEx 关机
 前端「刷新探测」→ NAS 对每台主机 POST /api/v1/ping
   → 有回应：状态 online（说明没关掉）→ 无回应：状态 offline（已关机）
+
+急停：前端「急停」→ NAS POST /api/v1/hosts/{mac}/stop
+  → NAS mTLS 下发 /api/v1/stop → 服务 ACK → SCM 正常停止整个进程
+  → 监听关闭 → 探测不可达 → offline（恢复：重启主机或本机 sc start）
 ```
 
 ## 9. curl 示例

@@ -120,6 +120,46 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("所有候选地址均不可达: %v", lastErr))
 }
 
+// handleStop 下发服务急停命令（Basic Auth）。服务收到后整个进程正常退出
+// （SCM 正常停止，不触发失败重启），监听端口关闭，主机随即离线。
+// 多网卡场景：按候选地址顺序 fallback（首选可达 IP 优先）。
+func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	e := s.reg.Get(mac)
+	if e == nil {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+		return
+	}
+	addrs := e.ListenAddrs()
+	if len(addrs) == 0 {
+		writeErr(w, http.StatusConflict, codeHostOffline, "主机当前离线")
+		return
+	}
+	cmdID := newCmdID()
+	msg := pusher.StopMessage{CmdID: cmdID, TS: time.Now().Unix()}
+
+	var lastErr error
+	for _, addr := range addrs {
+		status, err := s.pusher.SendStop(addr, msg)
+		if err == nil && status == pusher.AckOK {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "cmd_id": cmdID,
+				"msg": "服务已急停（进程整体退出），主机将离线；恢复需重启主机或在主机本机启动服务",
+			})
+			return
+		}
+		if err == nil {
+			writeErr(w, http.StatusBadGateway, codePushFailed,
+				fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
+			return
+		}
+		lastErr = err
+		log.Printf("急停命令经 %s 下发失败（尝试下一候选）: %v", addr, err)
+	}
+	writeErr(w, http.StatusBadGateway, codePushFailed,
+		fmt.Sprintf("所有候选地址均不可达: %v", lastErr))
+}
+
 // handleRefreshHost 主动探测单台主机（Basic Auth）：
 // 并行 ping 全部候选 IP，第一个可达的设为"首选 IP"并置 online；全不可达 → offline。
 // 解决主机多网卡（虚拟网卡/VPN）上报多个 IP 时选错地址的问题。

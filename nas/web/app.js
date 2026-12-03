@@ -326,6 +326,7 @@ function renderHosts(hosts) {
       <div class="host-actions">
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
+        <button class="btn" data-stop="${escapeHtml(h.mac)}" title="让主机上的 WRS 服务整体退出（正常停止，不会自动重启）">⏹ 急停</button>
         <button class="btn" data-refresh="${escapeHtml(h.mac)}" title="主动探测这台主机（有回应=在线）">🔄 刷新</button>
         <button class="btn btn-danger" data-del="${escapeHtml(h.mac)}">删除</button>
         <span class="action-result"></span>
@@ -363,6 +364,9 @@ function bindEvents() {
   });
   hostsEl.querySelectorAll('[data-shutdown]').forEach(btn => {
     btn.onclick = () => shutdownHost(btn.getAttribute('data-shutdown'), btn);
+  });
+  hostsEl.querySelectorAll('[data-stop]').forEach(btn => {
+    btn.onclick = () => stopHost(btn.getAttribute('data-stop'), btn);
   });
   hostsEl.querySelectorAll('[data-refresh]').forEach(btn => {
     btn.onclick = () => refreshHostProbe(btn.getAttribute('data-refresh'), btn);
@@ -508,6 +512,42 @@ async function shutdownHost(mac, btn) {
         btn.textContent = '关机';
         result.textContent = '❌ ' + e.message;
         showToast('关机失败：' + e.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    },
+  });
+}
+
+async function stopHost(mac, btn) {
+  const card = btn.closest('.host-card');
+  const name = card.querySelector('.host-head strong').textContent;
+  showModal({
+    title: '急停主机服务',
+    bodyHTML: `
+      <p>将让 <strong>${escapeHtml(name)}</strong>（<code>${escapeHtml(mac)}</code>）上的 WRS 服务整体退出。</p>
+      <p class="muted">正常停止，不会自动重启；主机将离线，自动登录不可用。<br>恢复：重启主机，或在主机本机启动服务。</p>
+    `,
+    confirmText: '急停',
+    danger: true,
+    onConfirm: async () => {
+      const result = btn.parentElement.querySelector('.action-result');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> 急停中…';
+      result.textContent = '';
+      try {
+        const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/stop`, {
+          method: 'POST',
+          body: '{}',
+        });
+        btn.textContent = '⏹ 急停';
+        result.textContent = '✅ ' + (data.msg || '服务已急停，主机将离线');
+        showToast(`${name}：服务已急停`, 'ok');
+        await refreshHosts();
+      } catch (e) {
+        btn.textContent = '⏹ 急停';
+        result.textContent = '❌ ' + e.message;
+        showToast('急停失败：' + e.message, 'err');
       } finally {
         btn.disabled = false;
       }

@@ -107,6 +107,7 @@ func (s *Server) FrontHandler() http.Handler {
 	mux.Handle("POST /api/v1/hosts/{mac}/wake", s.basicAuth(http.HandlerFunc(s.handleWake)))
 	mux.Handle("POST /api/v1/hosts/{mac}/password", s.basicAuth(http.HandlerFunc(s.handlePassword)))
 	mux.Handle("POST /api/v1/hosts/{mac}/shutdown", s.basicAuth(http.HandlerFunc(s.handleShutdown)))
+	mux.Handle("POST /api/v1/hosts/{mac}/stop", s.basicAuth(http.HandlerFunc(s.handleStop)))
 	mux.Handle("POST /api/v1/hosts/{mac}/refresh", s.basicAuth(http.HandlerFunc(s.handleRefreshHost)))
 	mux.Handle("GET /api/v1/hosts/{mac}/status", s.basicAuth(http.HandlerFunc(s.handleStatus)))
 
