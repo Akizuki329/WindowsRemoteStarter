@@ -41,6 +41,14 @@ func newMockHost(t *testing.T, ca *testutil.MiniCA, mac string) (*httptest.Serve
 	mux.HandleFunc("POST /api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	})
+	mux.HandleFunc("POST /api/v1/stop", func(w http.ResponseWriter, r *http.Request) {
+		var msg StopMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(AckMessage{CmdID: msg.CmdID, Status: AckOK})
+	})
 	mux.HandleFunc("POST /api/v1/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		var msg ShutdownMessage
 		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
@@ -91,6 +99,22 @@ func TestSendShutdownAndPing(t *testing.T) {
 	// 主动探测
 	if err := cli.Ping(addr); err != nil {
 		t.Fatalf("Ping 失败: %v", err)
+	}
+}
+
+func TestSendStop(t *testing.T) {
+	ca := testutil.NewMiniCA(t)
+	srv, _ := newMockHost(t, ca, "aa:bb:cc:dd:ee:ff")
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	cli := New(ca.Pool, newNASClientCert(t, ca))
+	status, err := cli.SendStop(addr, StopMessage{CmdID: "cmd-stop", TS: 123})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != AckOK {
+		t.Fatalf("急停 ACK = %d", status)
 	}
 }
 

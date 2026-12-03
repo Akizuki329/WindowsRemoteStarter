@@ -3,6 +3,7 @@
 #include "provider.h"
 #include "credential.h"
 #include "filter.h"
+#include "pipe_client.h"
 
 #include <windows.h>
 #include <credentialprovider.h>
@@ -133,8 +134,13 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     case DLL_PROCESS_ATTACH:
         g_hinst = hinst;
         InitializeCriticalSection(&g_cs);
+        // 关键：初始化 CP 全局状态的临界区与就绪事件。
+        // 此前未调用，未初始化的 CRITICAL_SECTION 导致 LogonUI 加载即崩溃、
+        // Winlogon 反复重启 LogonUI 形成登录循环。
+        wrs::cp::State().Init();
         break;
     case DLL_PROCESS_DETACH:
+        wrs::cp::State().Destroy();
         DeleteCriticalSection(&g_cs);
         break;
     }

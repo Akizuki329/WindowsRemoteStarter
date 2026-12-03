@@ -95,6 +95,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/password", handlePassword)
 	mux.HandleFunc("POST /api/v1/shutdown", handleShutdown)
+	mux.HandleFunc("POST /api/v1/stop", handleStop)
 	mux.HandleFunc("POST /api/v1/ping", handlePing)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 

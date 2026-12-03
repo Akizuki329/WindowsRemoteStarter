@@ -115,6 +115,38 @@ func (c *Client) SendShutdown(addr string, msg ShutdownMessage) (int, error) {
 	return ack.Status, nil
 }
 
+// StopMessage 服务急停命令（服务收到后整个进程正常退出）。
+type StopMessage struct {
+	CmdID string `json:"cmd_id"`
+	TS    int64  `json:"ts"`
+}
+
+// SendStop 下发服务急停命令，返回主机 ACK 状态码。
+// 主机实现应走 SCM 正常停止流程（ControlService STOP）——正常退出不触发失败重启。
+func (c *Client) SendStop(addr string, msg StopMessage) (int, error) {
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return 0, fmt.Errorf("序列化消息失败: %w", err)
+	}
+	resp, err := c.post(addr, "/api/v1/stop", body)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return 0, fmt.Errorf("读取回执失败: %w", err)
+	}
+	var ack AckMessage
+	if err := json.Unmarshal(raw, &ack); err != nil {
+		return 0, fmt.Errorf("解析回执失败: %w", err)
+	}
+	if ack.CmdID != msg.CmdID {
+		return 0, fmt.Errorf("回执 cmd_id 不匹配: %q != %q", ack.CmdID, msg.CmdID)
+	}
+	return ack.Status, nil
+}
+
 // Ping 主动探测主机是否在线（主机回应即在线；无回应/连接失败即离线）。
 func (c *Client) Ping(addr string) error {
 	resp, err := c.post(addr, "/api/v1/ping", []byte(`{"ts":0}`))
