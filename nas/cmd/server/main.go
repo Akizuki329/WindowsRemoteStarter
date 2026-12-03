@@ -16,6 +16,7 @@ import (
 	"wrs-nas/internal/certs"
 	"wrs-nas/internal/config"
 	"wrs-nas/internal/enrollment"
+	"wrs-nas/internal/le"
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
@@ -67,6 +68,9 @@ func main() {
 
 	log.Printf("配置就绪：HTTPS 监听 %s，管理用户 %d 个", cfg.Server.Listen, len(cfg.Auth.Users))
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	// 私有 CA（签发主机证书 + 验证主机客户端证书）
 	caMgr, err := ca.Load(cfg.CA.Cert, cfg.CA.Key)
 	if err != nil {
@@ -83,10 +87,18 @@ func main() {
 	queue := passwordq.New(time.Duration(cfg.PasswordTTLS) * time.Second)
 	enrollMgr := enrollment.New()
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
-	srv := api.New(cfg, reg, queue, caMgr, enrollMgr, pushCli, web.FS)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	// Let's Encrypt（管理端口证书，可选）：启动时签发/续签 + 每日检查自动续期
+	leMgr := le.New(cfg.LE.Enable, cfg.LE.Domain, cfg.LE.Email, cfg.LE.CertDir)
+	if err := leMgr.Ensure(ctx); err != nil {
+		log.Fatalf("Let's Encrypt 证书准备失败: %v", err)
+	}
+	go leMgr.RunRenewLoop(ctx)
+
+	srv, err := api.New(cfg, reg, queue, caMgr, enrollMgr, pushCli, leMgr, web.FS)
+	if err != nil {
+		log.Fatalf("初始化 API 失败: %v", err)
+	}
 
 	// 后台维护：主机 TTL、亮机超时、暂存密码 TTL、审批记录与下发结果清理
 	go func() {

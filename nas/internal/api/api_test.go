@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,10 +27,11 @@ import (
 const testMAC = "aa:bb:cc:dd:ee:ff"
 
 type testEnv struct {
-	srv    *httptest.Server
-	ca     *testutil.MiniCA
-	noCert *http.Client // 无客户端证书（前端/申请场景）
-	host   *http.Client // 带主机客户端证书（身份 = testMAC）
+	front   *httptest.Server // 管理端口（前端/enroll/管理接口）
+	host    *httptest.Server // 主机端口（register/heartbeat，mTLS 强制）
+	ca      *testutil.MiniCA
+	noCert  *http.Client // 无客户端证书（前端/申请场景）
+	hostCli *http.Client // 带主机客户端证书（身份 = testMAC）
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -50,6 +53,22 @@ func newTestEnv(t *testing.T) *testEnv {
 	cfg.WakeTimeoutS = 300
 	cfg.EnrollTimeoutS = 2
 	cfg.HostCertValidityS = 3600
+	cfg.Server.TLSCert = "unused" // New 会加载自签证书；测试用临时文件
+	cfg.Server.TLSKey = "unused"
+
+	// 临时 WRS 自签证书（供 api.New 加载）
+	tmpDir := t.TempDir()
+	selfCertPEM, selfKeyPEM := mini.SignServer(t, "wrs-self")
+	selfCertPath := filepath.Join(tmpDir, "self.crt")
+	selfKeyPath := filepath.Join(tmpDir, "self.key")
+	if err := os.WriteFile(selfCertPath, selfCertPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(selfKeyPath, selfKeyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.TLSCert = selfCertPath
+	cfg.Server.TLSKey = selfKeyPath
 
 	nasCertPEM, nasKeyPEM := mini.SignHost(t, "nas-server", "127.0.0.1")
 	nasCert, err := tls.X509KeyPair(nasCertPEM, nasKeyPEM)
@@ -61,21 +80,34 @@ func newTestEnv(t *testing.T) *testEnv {
 	queue := passwordq.New(time.Minute)
 	enrollMgr := enrollment.New()
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
-	s := New(cfg, reg, queue, caMgr, enrollMgr, pushCli, nil)
+	s, err := New(cfg, reg, queue, caMgr, enrollMgr, pushCli, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
+	// 两个测试服务器共用同一个服务器证书（客户端信任一次即可）
 	serverCertPEM, serverKeyPEM := mini.SignServer(t, "wrs-nas")
 	serverCert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(s.Handler())
+
+	ts := httptest.NewUnstartedServer(s.FrontHandler())
 	ts.TLS = &tls.Config{
 		Certificates: []tls.Certificate{serverCert},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		ClientCAs:    caMgr.Pool(),
+		ClientAuth:   tls.NoClientCert,
 		MinVersion:   tls.VersionTLS12,
 	}
 	ts.StartTLS()
+
+	hts := httptest.NewUnstartedServer(s.HostHandler())
+	hts.TLS = &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    caMgr.Pool(),
+		MinVersion:   tls.VersionTLS12,
+	}
+	hts.StartTLS()
 
 	noCert := ts.Client()
 
@@ -86,9 +118,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	tr := ts.Client().Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.Certificates = []tls.Certificate{hostCert}
-	host := &http.Client{Transport: tr}
+	hostCli := &http.Client{Transport: tr}
 
-	return &testEnv{srv: ts, ca: mini, noCert: noCert, host: host}
+	return &testEnv{front: ts, host: hts, ca: mini, noCert: noCert, hostCli: hostCli}
 }
 
 // doReq 发起请求，返回响应与原始 body。
@@ -121,8 +153,9 @@ func doReq(t *testing.T, client *http.Client, method, path, user, pass string, b
 
 func TestHealthzNoAuth(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, _ := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/healthz", "", "", nil)
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/healthz", "", "", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz = %d", resp.StatusCode)
 	}
@@ -130,8 +163,9 @@ func TestHealthzNoAuth(t *testing.T) {
 
 func TestListHostsUnauthorized(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, _ := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts", "", "", nil)
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/api/v1/hosts", "", "", nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("未认证应 401，得到 %d", resp.StatusCode)
 	}
@@ -139,18 +173,26 @@ func TestListHostsUnauthorized(t *testing.T) {
 
 func TestRegisterWithoutCertRejected(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, raw := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "",
-		map[string]any{"mac": testMAC})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("无证书注册应 403，得到 %d: %s", resp.StatusCode, raw)
+	defer env.front.Close()
+	defer env.host.Close()
+	// 主机端口在 TLS 层强制 mTLS：无证书客户端握手即被拒绝（比 403 更严格）
+	req, err := http.NewRequest(http.MethodPost,
+		env.host.URL+"/api/v1/hosts/register", bytes.NewReader([]byte(`{"mac":"aa:bb:cc:dd:ee:ff"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := env.noCert.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("无证书注册应在 TLS 握手阶段被拒绝，却得到 HTTP %d", resp.StatusCode)
 	}
 }
 
 func TestRegisterWithCertOK(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "",
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "",
 		map[string]any{
 			"mac":     testMAC,
 			"host":    map[string]any{"hostname": "PC1", "os": "Windows 11", "arch": "x64"},
@@ -160,7 +202,7 @@ func TestRegisterWithCertOK(t *testing.T) {
 		t.Fatalf("注册 = %d", resp.StatusCode)
 	}
 
-	resp, raw := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts", "admin", "admin-pass", nil)
+	resp, raw := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/api/v1/hosts", "admin", "admin-pass", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("列表 = %d", resp.StatusCode)
 	}
@@ -177,8 +219,9 @@ func TestRegisterWithCertOK(t *testing.T) {
 
 func TestRegisterMACMustMatchCert(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "",
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "",
 		map[string]any{"mac": "11:22:33:44:55:66"})
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("MAC 与证书不一致应 403，得到 %d", resp.StatusCode)
@@ -187,21 +230,22 @@ func TestRegisterMACMustMatchCert(t *testing.T) {
 
 func TestDeleteHost(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
+	defer env.front.Close()
+	defer env.host.Close()
 	// 注册一台主机
 	regBody := map[string]any{"mac": testMAC,
 		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
-	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "", regBody)
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("注册 = %d", resp.StatusCode)
 	}
 	// 删除
-	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.srv.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
+	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.front.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("删除 = %d", resp.StatusCode)
 	}
 	// 列表应为空
-	resp, raw := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts", "admin", "admin-pass", nil)
+	resp, raw := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/api/v1/hosts", "admin", "admin-pass", nil)
 	var list struct {
 		Hosts []registry.HostView `json:"hosts"`
 	}
@@ -210,7 +254,7 @@ func TestDeleteHost(t *testing.T) {
 		t.Fatalf("删除后列表应空: %+v", list.Hosts)
 	}
 	// 重复删除 → 404
-	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.srv.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
+	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.front.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("重复删除应 404，得到 %d", resp.StatusCode)
 	}
@@ -218,8 +262,9 @@ func TestDeleteHost(t *testing.T) {
 
 func TestDeleteHostRequiresAuth(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, _ := doReq(t, env.noCert, http.MethodDelete, env.srv.URL+"/api/v1/hosts/"+testMAC, "", "", nil)
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodDelete, env.front.URL+"/api/v1/hosts/"+testMAC, "", "", nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("无认证删除应 401，得到 %d", resp.StatusCode)
 	}
@@ -227,14 +272,15 @@ func TestDeleteHostRequiresAuth(t *testing.T) {
 
 func TestHeartbeatFlow(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
+	defer env.front.Close()
+	defer env.host.Close()
 	regBody := map[string]any{"mac": testMAC,
 		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
-	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "", regBody)
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("注册 = %d", resp.StatusCode)
 	}
-	resp, _ = doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/"+testMAC+"/heartbeat", "", "",
+	resp, _ = doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/"+testMAC+"/heartbeat", "", "",
 		map[string]any{"protocol": 1})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("心跳 = %d", resp.StatusCode)

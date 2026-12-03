@@ -22,7 +22,8 @@ services:
     container_name: wrs-nas
     restart: unless-stopped
     ports:
-      - "8443:8443"      # HTTPS API + 前端
+      - "8443:8443"      # 管理端口：HTTPS API + 前端（可用 Let's Encrypt 证书）
+      - "8444:8444"      # 主机端口：报备/心跳（mTLS 强制，WRS 自签）
       - "9:9/udp"        # WOL 魔术包发送
     environment:
       # ---------- 管理员账号 ----------
@@ -32,6 +33,22 @@ services:
       # 已有 bcrypt 哈希时，注释掉上一行并改用下面一行（注意：哈希较长，建议放 config.yaml 或用 *_FILE）：
       # WRS_ADMIN_PASSWORD_HASH: "$2a$10$......"
       # 也可用 Docker secret / 挂载文件：WRS_ADMIN_PASSWORD_FILE=/run/secrets/wrs_admin_password
+
+      # ---------- Let's Encrypt（可选：管理端口 8443 用公网证书，浏览器免告警）----------
+      # 启用后管理端口使用 LE 证书（DNS-01 经 Cloudflare 验证，域名需托管在 CF），
+      # 每天自动检查一次，剩余 < 5 天自动续签并热重载（无需重启容器）。
+      # 主机端口 8444 不受影响，仍走 WRS 自签 mTLS。
+      # 使用前提：域名解析到本 NAS（内网访问需路由器 hosts 或本地 hosts）。
+      # WRS_LE_ENABLE: "true"
+      # WRS_LE_DOMAIN: "test.mtsum.us"
+      # WRS_LE_EMAIL: "you@example.com"
+      # WRS_LE_CERT_DIR: /certs/le
+      # CF_DNS_API_TOKEN: "${WRS_CF_API_TOKEN:?启用 LE 时请在 .env 设置 WRS_CF_API_TOKEN}"
+      #   Cloudflare API Token：仅需 DNS 区域 Edit 权限（cf 控制台 → My Profile → API Tokens）
+
+      # ---------- 端口 ----------
+      WRS_LISTEN: ":8443"           # 管理端口
+      WRS_HOST_LISTEN: ":8444"      # 主机端口（mTLS）
 
       # ---------- 证书 ----------
       WRS_CERT_DIR: /certs

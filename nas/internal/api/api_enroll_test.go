@@ -12,7 +12,8 @@ import (
 // TestEnrollFlow 完整审批流：申请(pending) → 前端批准 → 长连接收到证书 → 幂等重取。
 func TestEnrollFlow(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
+	defer env.front.Close()
+	defer env.host.Close()
 
 	csrPEM, _ := env.ca.GenCSR(t, testMAC, "127.0.0.1")
 	enrollBody := map[string]any{
@@ -27,14 +28,14 @@ func TestEnrollFlow(t *testing.T) {
 	}
 	resCh := make(chan enrollResp, 1)
 	go func() {
-		resp, raw := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/enroll", "", "", enrollBody)
+		resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enroll", "", "", enrollBody)
 		resCh <- enrollResp{resp.StatusCode, raw}
 	}()
 
 	// 2. 等待申请出现在审批列表
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		_, raw := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts/enrollments", "admin", "admin-pass", nil)
+		_, raw := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/api/v1/hosts/enrollments", "admin", "admin-pass", nil)
 		var list struct {
 			Enrollments []enrollment.View `json:"enrollments"`
 		}
@@ -49,7 +50,7 @@ func TestEnrollFlow(t *testing.T) {
 	}
 
 	// 3. 前端批准
-	resp, raw := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/enrollments/"+testMAC+"/approve", "admin", "admin-pass", nil)
+	resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enrollments/"+testMAC+"/approve", "admin", "admin-pass", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("批准 = %d: %s", resp.StatusCode, raw)
 	}
@@ -77,7 +78,7 @@ func TestEnrollFlow(t *testing.T) {
 	}
 
 	// 5. 被批准主机再次申请（幂等）应立即拿到证书
-	resp, raw = doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/enroll", "", "", enrollBody)
+	resp, raw = doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enroll", "", "", enrollBody)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("幂等申请 = %d: %s", resp.StatusCode, raw)
 	}
@@ -85,17 +86,18 @@ func TestEnrollFlow(t *testing.T) {
 
 func TestEnrollReject(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
+	defer env.front.Close()
+	defer env.host.Close()
 
 	csrPEM, _ := env.ca.GenCSR(t, testMAC)
 	body := map[string]any{"mac": testMAC, "csr_pem": string(csrPEM)}
 	resCh := make(chan int, 1)
 	go func() {
-		resp, _ := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/enroll", "", "", body)
+		resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enroll", "", "", body)
 		resCh <- resp.StatusCode
 	}()
 	time.Sleep(200 * time.Millisecond)
-	resp, _ := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/enrollments/"+testMAC+"/reject", "admin", "admin-pass", nil)
+	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enrollments/"+testMAC+"/reject", "admin", "admin-pass", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("拒绝 = %d", resp.StatusCode)
 	}
@@ -111,15 +113,16 @@ func TestEnrollReject(t *testing.T) {
 
 func TestPasswordQueuedWhenOffline(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
+	defer env.front.Close()
+	defer env.host.Close()
 	// 主机已注册但监听端口未开 → 反向下发失败 → 转暂存
 	regBody := map[string]any{"mac": testMAC,
 		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
-	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "", regBody)
+	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("注册 = %d", resp.StatusCode)
 	}
-	resp, raw := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass",
+	resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass",
 		map[string]any{"username": "wrs-auto", "password": "secret"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("下发 = %d: %s", resp.StatusCode, raw)
@@ -136,8 +139,9 @@ func TestPasswordQueuedWhenOffline(t *testing.T) {
 
 func TestPasswordRequiresUsername(t *testing.T) {
 	env := newTestEnv(t)
-	defer env.srv.Close()
-	resp, _ := doReq(t, env.noCert, http.MethodPost, env.srv.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass",
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass",
 		map[string]any{"password": "secret"})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("无用户名应 400，得到 %d", resp.StatusCode)

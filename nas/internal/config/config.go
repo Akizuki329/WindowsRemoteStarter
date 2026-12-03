@@ -30,10 +30,21 @@ const defaultCertDir = "/certs"
 // Config NAS 服务配置。
 type Config struct {
 	Server struct {
-		Listen  string `yaml:"listen"`   // HTTPS 监听地址
-		TLSCert string `yaml:"tls_cert"` // 服务器证书（NAS 自身证书）
+		Listen  string `yaml:"listen"`   // HTTPS 监听地址（管理端口：前端/enroll/管理接口）
+		TLSCert string `yaml:"tls_cert"` // 服务器证书（WRS 自签，供主机端口使用；管理端口在 LE 启用时被覆盖）
 		TLSKey  string `yaml:"tls_key"`  // 服务器私钥
 	} `yaml:"server"`
+	// HostListen 主机接口监听地址（报备/心跳，mTLS 强制，默认 :8444）。
+	// 与管理端口分离：管理端口可换 Let's Encrypt 证书（浏览器免告警），
+	// 主机端口保持 WRS 自签证书体系（主机信任锚不变）。
+	HostListen string `yaml:"host_listen,omitempty"`
+	// LE 管理端口证书的 Let's Encrypt 自动签发/续期（Cloudflare DNS-01）。
+	LE struct {
+		Enable  bool   `yaml:"enable,omitempty"`   // 启用 LE（管理端口使用 LE 证书）
+		Domain  string `yaml:"domain,omitempty"`   // 域名（如 test.mtsum.us）
+		Email   string `yaml:"email,omitempty"`    // 注册邮箱
+		CertDir string `yaml:"cert_dir,omitempty"` // 证书输出目录（默认 <CertDir>/le）
+	} `yaml:"le,omitempty"`
 	CA struct {
 		Cert string `yaml:"cert"` // 私有 CA 证书（签发主机证书用）
 		Key  string `yaml:"key"`  // 私有 CA 私钥
@@ -102,6 +113,7 @@ func (c *Config) loadFile(path string) error {
 // applyEnv 用 WRS_* 环境变量覆盖配置（环境变量优先级最高）。
 func (c *Config) applyEnv() error {
 	setString(&c.Server.Listen, "WRS_LISTEN")
+	setString(&c.HostListen, "WRS_HOST_LISTEN")
 	setString(&c.CertDir, "WRS_CERT_DIR")
 	setString(&c.Server.TLSCert, "WRS_TLS_CERT")
 	setString(&c.Server.TLSKey, "WRS_TLS_KEY")
@@ -109,6 +121,15 @@ func (c *Config) applyEnv() error {
 	setString(&c.CA.Key, "WRS_CA_KEY")
 	setList(&c.CertHosts, "WRS_NAS_HOST")
 	setList(&c.CertIPs, "WRS_NAS_IP")
+
+	setString(&c.LE.Domain, "WRS_LE_DOMAIN")
+	setString(&c.LE.Email, "WRS_LE_EMAIL")
+	setString(&c.LE.CertDir, "WRS_LE_CERT_DIR")
+	if enabled, ok, err := envBool("WRS_LE_ENABLE"); err != nil {
+		return err
+	} else if ok {
+		c.LE.Enable = enabled
+	}
 
 	if enabled, ok, err := envBool("WRS_AUTO_CERTS"); err != nil {
 		return err
@@ -196,6 +217,9 @@ func (c *Config) applyDefaults() {
 	if c.Server.Listen == "" {
 		c.Server.Listen = ":8443"
 	}
+	if c.HostListen == "" {
+		c.HostListen = ":8444"
+	}
 	fillPath := func(dst *string, name string) {
 		if *dst == "" {
 			*dst = filepath.Join(c.CertDir, name)
@@ -205,6 +229,9 @@ func (c *Config) applyDefaults() {
 	fillPath(&c.Server.TLSKey, "nas.key")
 	fillPath(&c.CA.Cert, "ca.crt")
 	fillPath(&c.CA.Key, "ca.key")
+	if c.LE.CertDir == "" {
+		c.LE.CertDir = filepath.Join(c.CertDir, "le")
+	}
 
 	if c.EnrollTimeoutS == 0 {
 		c.EnrollTimeoutS = 60
@@ -239,6 +266,11 @@ func (c *Config) validate() error {
 	for name, hash := range c.Auth.Users {
 		if err := checkBcryptHash(hash); err != nil {
 			return fmt.Errorf("用户 %q 的密码不是有效的 bcrypt 哈希（%v）：请改用 WRS_ADMIN_PASSWORD 传入明文，或运行 go run scripts/hashpw.go %s 生成", name, err, name)
+		}
+	}
+	if c.LE.Enable {
+		if c.LE.Domain == "" || c.LE.Email == "" {
+			return errors.New("启用 Let's Encrypt 时必须设置 WRS_LE_DOMAIN 与 WRS_LE_EMAIL")
 		}
 	}
 	return nil

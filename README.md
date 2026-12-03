@@ -48,6 +48,32 @@ docker compose up -d --build
 浏览器访问 `https://<NAS_IP>:8443`，信任 `certs/ca.crt`（自签证书告警），用配置的账号登录。
 容器把生成的 CA/证书写到 `./certs`，**请保留该目录**（删除后主机会因 CA 变更需要重新审批）。
 
+### 端口规划（v0.3 起）
+
+| 端口 | 用途 | 证书/认证 |
+|---|---|---|
+| `8443` | 管理端口：前端 + 证书申请 + 管理接口 | 自签（默认）或 **Let's Encrypt**（可选，浏览器免告警）；Basic Auth |
+| `8444` | 主机端口：报备/心跳 | WRS 自签，**TLS 层强制 mTLS**（无证书握手即断） |
+| `9/udp` | WOL 魔术包 | — |
+
+Windows 主机侧需区分两个地址：证书申请走 `8443`，报备/心跳走 `8444`。
+
+### 前端免告警：Let's Encrypt（可选，Docker 内部自动化）
+
+`.env` 中启用（需域名托管在 Cloudflare，并解析到 NAS 内网 IP）：
+
+```bash
+WRS_LE_ENABLE=true
+WRS_LE_DOMAIN=test.mtsum.us
+WRS_LE_EMAIL=你的邮箱
+WRS_CF_API_TOKEN=你的CF_API_Token   # 最小权限：Edit zone DNS
+```
+
+- 容器启动时自动签发；**每天检查一次，剩余 < 5 天自动续签并热重载**（无需重启容器）
+- 之后访问 `https://test.mtsum.us:8443` 浏览器零告警
+- 主机端口 8444 不受影响，仍走 WRS 自签 mTLS
+- 宿主机形态备选：`nas/scripts/le-renew.sh`（acme.sh + cron，详见脚本头注释）
+
 > 已有证书时直接放进 `certs/` 即可（例如 `bash nas/scripts/gen-certs.sh certs nas.local <NAS_IP>`）；
 > 自动生成只重签本私有 CA 管理的证书，非本 CA 签发的外部证书（如 Let's Encrypt）原样保留。
 > 也可以设置 `WRS_AUTO_CERTS=false` 并自行指定 `WRS_TLS_CERT` / `WRS_TLS_KEY` / `WRS_CA_CERT` / `WRS_CA_KEY`。
