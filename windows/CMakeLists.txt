@@ -66,6 +66,10 @@ target_link_libraries(tls_demo_ssl PRIVATE ws2_32
   ${OPENSSL_ROOT}/lib/VC/x64/MD/libssl.lib
   ${OPENSSL_ROOT}/lib/VC/x64/MD/libcrypto.lib)
 
+# Standalone login test (LsaLogonUser with a KerbInteractiveLogon blob).
+add_executable(login_demo tools/login_demo.cpp)
+target_link_libraries(login_demo PRIVATE secur32 advapi32)
+
 # Credential provider (auto-login) COM DLL. Deliberately minimal: no OpenSSL/common
 # dependencies, since it is loaded by LogonUI.exe.
 add_library(WRSProvider SHARED

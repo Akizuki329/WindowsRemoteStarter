@@ -95,38 +95,37 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
         return S_OK;
     }
 
-    // Normalize to a down-level logon name: a bare local username -> ".\user"
-    // (CredPackAuthenticationBuffer expects domain\user or UPN).
-    std::wstring logonUser = user;
-    if (logonUser.find(L'\\') == std::wstring::npos && logonUser.find(L'@') == std::wstring::npos)
-        logonUser = L".\\" + logonUser;
+    // Build a KerbInteractiveLogon blob (local account -> empty domain).
+    // Verified by login_demo.exe via LsaLogonUser (empty domain + bare username works).
+    size_t userBytes = (user.size() + 1) * sizeof(wchar_t);
+    size_t passBytes = (pass.size() + 1) * sizeof(wchar_t);
+    size_t total = sizeof(KERB_INTERACTIVE_LOGON) + userBytes + passBytes;
 
-    // Pack username+password into a protected credential buffer (KERB blob).
-    DWORD size = 0;
-    if (!CredPackAuthenticationBufferW(CRED_PACK_PROTECTED_CREDENTIALS,
-                                       const_cast<LPWSTR>(logonUser.c_str()),
-                                       const_cast<LPWSTR>(pass.c_str()),
-                                       nullptr, &size) || size == 0) {
-        *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
-        return S_OK;
-    }
+    KERB_INTERACTIVE_LOGON* pkil = static_cast<KERB_INTERACTIVE_LOGON*>(CoTaskMemAlloc(total));
+    if (!pkil) return E_OUTOFMEMORY;
+    SecureZeroMemory(pkil, total);
 
-    BYTE* packed = static_cast<BYTE*>(CoTaskMemAlloc(size));
-    if (!packed) return E_OUTOFMEMORY;
-    if (!CredPackAuthenticationBufferW(CRED_PACK_PROTECTED_CREDENTIALS,
-                                       const_cast<LPWSTR>(logonUser.c_str()),
-                                       const_cast<LPWSTR>(pass.c_str()),
-                                       packed, &size)) {
-        CoTaskMemFree(packed);
-        *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
-        return S_OK;
-    }
+    pkil->MessageType = KerbInteractiveLogon;
+    pkil->LogonDomainName.Length = 0;
+    pkil->LogonDomainName.MaximumLength = 0;
+    pkil->LogonDomainName.Buffer = nullptr;
 
-    // Return the packed KERB blob directly (Winlogon frees rgbSerialization).
+    BYTE* cur = reinterpret_cast<BYTE*>(pkil + 1);
+    pkil->UserName.Buffer = reinterpret_cast<PWSTR>(cur);
+    pkil->UserName.Length = (USHORT)(user.size() * sizeof(wchar_t));
+    pkil->UserName.MaximumLength = (USHORT)userBytes;
+    memcpy(cur, user.c_str(), userBytes);
+    cur += userBytes;
+
+    pkil->Password.Buffer = reinterpret_cast<PWSTR>(cur);
+    pkil->Password.Length = (USHORT)(pass.size() * sizeof(wchar_t));
+    pkil->Password.MaximumLength = (USHORT)passBytes;
+    memcpy(cur, pass.c_str(), passBytes);
+
     pcpcs->ulAuthenticationPackage = 0;
     pcpcs->clsidCredentialProvider = CLSID_WRSProvider;
-    pcpcs->cbSerialization = size;
-    pcpcs->rgbSerialization = packed;
+    pcpcs->cbSerialization = (DWORD)total;
+    pcpcs->rgbSerialization = reinterpret_cast<BYTE*>(pkil);
 
     // One-shot: consume the password so a failed attempt cannot loop forever.
     wrs::cp::State().Clear();
