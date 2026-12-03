@@ -150,6 +150,29 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
   gap: 8px;
 }
 
+.login-form {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-form input { flex: 1; min-width: 100px; margin-top: 0; }
+.login-form .remember {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  margin: 0;
+}
+.login-form .remember input { width: auto; flex: none; margin: 0; }
+.login-form .login-result { width: 100%; font-size: 13px; color: var(--muted); }
+
 .pw-form input { flex: 1; min-width: 120px; }
 .pw-form .pw-result { width: 100%; font-size: 13px; color: var(--muted); }
 

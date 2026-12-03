@@ -92,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 前端管理接口：Basic Auth
 	mux.Handle("GET /api/v1/hosts", s.basicAuth(http.HandlerFunc(s.handleListHosts)))
+	mux.Handle("DELETE /api/v1/hosts/{mac}", s.basicAuth(http.HandlerFunc(s.handleDeleteHost)))
 	mux.Handle("GET /api/v1/hosts/enrollments", s.basicAuth(http.HandlerFunc(s.handleListEnrollments)))
 	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/approve", s.basicAuth(http.HandlerFunc(s.handleApprove)))
 	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/reject", s.basicAuth(http.HandlerFunc(s.handleReject)))

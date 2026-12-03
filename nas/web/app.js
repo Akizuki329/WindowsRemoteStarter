@@ -203,35 +203,34 @@ function escapeHtml(s) {
 }
 
 function captureFormState() {
-  const form = hostsEl.querySelector('[data-pwform]:not([hidden])');
+  const form = hostsEl.querySelector('[data-login]');
   if (!form) { formState = null; return; }
   // 记录焦点位置，重建后可恢复光标
   let focus = null;
   const active = document.activeElement;
   if (active && form.contains(active)) {
-    const selector = active.classList.contains('pw-user') ? '.pw-user'
-      : active.classList.contains('pw-pass') ? '.pw-pass' : null;
+    const selector = active.classList.contains('login-user') ? '.login-user'
+      : active.classList.contains('login-pass') ? '.login-pass' : null;
     if (selector) {
       focus = { selector, start: active.selectionStart || 0, end: active.selectionEnd || 0 };
     }
   }
   formState = {
-    mac: form.getAttribute('data-pwform'),
-    user: form.querySelector('.pw-user').value,
-    pass: form.querySelector('.pw-pass').value,
-    result: form.querySelector('.pw-result').textContent,
+    mac: form.getAttribute('data-login'),
+    user: form.querySelector('.login-user').value,
+    pass: form.querySelector('.login-pass').value,
+    result: form.querySelector('.login-result').textContent,
     focus,
   };
 }
 
 function restoreFormState() {
   if (!formState) return;
-  const form = hostsEl.querySelector(`[data-pwform="${formState.mac}"]`);
+  const form = hostsEl.querySelector(`[data-login="${formState.mac}"]`);
   if (!form) return;
-  form.hidden = false;
-  form.querySelector('.pw-user').value = formState.user;
-  form.querySelector('.pw-pass').value = formState.pass;
-  form.querySelector('.pw-result').textContent = formState.result;
+  form.querySelector('.login-user').value = formState.user;
+  form.querySelector('.login-pass').value = formState.pass;
+  form.querySelector('.login-result').textContent = formState.result;
   if (formState.focus) {
     const el = form.querySelector(formState.focus.selector);
     if (el) {
@@ -294,13 +293,16 @@ function renderHosts(hosts) {
       <div class="host-meta"></div>
       <div class="host-actions">
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
-        <button class="btn" data-pw="${escapeHtml(h.mac)}">下发密码</button>
+        <button class="btn btn-danger" data-del="${escapeHtml(h.mac)}">删除</button>
       </div>
-      <form class="pw-form" data-pwform="${escapeHtml(h.mac)}" hidden>
-        <input class="pw-user" placeholder="用户名（必填）" autocomplete="username">
-        <input class="pw-pass" type="password" placeholder="密码" autocomplete="new-password">
-        <button class="btn btn-primary" type="submit">提交密码</button>
-        <span class="pw-result"></span>
+      <form class="login-form" data-login="${escapeHtml(h.mac)}">
+        <input class="login-user" placeholder="用户名" autocomplete="username">
+        <input class="login-pass" type="password" placeholder="密码" autocomplete="current-password">
+        <label class="remember" title="凭据保存在本浏览器本地，请勿在公用电脑使用">
+          <input type="checkbox" class="login-remember" checked> 记住
+        </label>
+        <button class="btn btn-primary" type="submit">登录</button>
+        <span class="login-result"></span>
       </form>
     `;
     hostsEl.appendChild(card);
@@ -308,6 +310,13 @@ function renderHosts(hosts) {
   for (const card of hostsEl.querySelectorAll('.host-card')) {
     const h = hosts.find(x => x.mac === card.getAttribute('data-mac'));
     updateHostCard(card, h);
+    // 填充已保存的凭据（用户正在输入的内容由 restoreFormState 优先覆盖）
+    const cred = loadCred(h.mac);
+    if (cred) {
+      const form = card.querySelector('[data-login]');
+      form.querySelector('.login-user').value = cred.username || '';
+      form.querySelector('.login-pass').value = cred.password || '';
+    }
   }
   bindEvents();
   restoreFormState();
@@ -317,17 +326,13 @@ function bindEvents() {
   hostsEl.querySelectorAll('[data-wake]').forEach(btn => {
     btn.onclick = () => wakeHost(btn.getAttribute('data-wake'), btn);
   });
-  hostsEl.querySelectorAll('[data-pw]').forEach(btn => {
-    btn.onclick = () => {
-      const form = hostsEl.querySelector(`[data-pwform="${btn.getAttribute('data-pw')}"]`);
-      form.hidden = !form.hidden;
-      if (!form.hidden) form.querySelector('.pw-pass').focus();
-    };
+  hostsEl.querySelectorAll('[data-del]').forEach(btn => {
+    btn.onclick = () => deleteHost(btn.getAttribute('data-del'), btn);
   });
-  hostsEl.querySelectorAll('[data-pwform]').forEach(form => {
+  hostsEl.querySelectorAll('[data-login]').forEach(form => {
     form.onsubmit = ev => {
       ev.preventDefault();
-      submitPassword(form.getAttribute('data-pwform'), form);
+      submitLogin(form.getAttribute('data-login'), form);
     };
   });
 }
@@ -347,28 +352,67 @@ async function wakeHost(mac, btn) {
   }
 }
 
-async function submitPassword(mac, form) {
-  const user = form.querySelector('.pw-user').value.trim();
-  const pass = form.querySelector('.pw-pass').value;
-  const result = form.querySelector('.pw-result');
+// ==================== 凭据持久化（按主机 MAC，存浏览器本地） ====================
+const CRED_PREFIX = 'wrs_cred_';
+
+function loadCred(mac) {
+  try {
+    const raw = localStorage.getItem(CRED_PREFIX + mac);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) { return null; }
+}
+
+function saveCred(mac, user, pass) {
+  try {
+    localStorage.setItem(CRED_PREFIX + mac, JSON.stringify({ username: user, password: pass }));
+  } catch (_) { /* 存储不可用时静默降级 */ }
+}
+
+function clearCred(mac) {
+  try {
+    localStorage.removeItem(CRED_PREFIX + mac);
+  } catch (_) { /* 忽略 */ }
+}
+
+async function submitLogin(mac, form) {
+  const user = form.querySelector('.login-user').value.trim();
+  const pass = form.querySelector('.login-pass').value;
+  const remember = form.querySelector('.login-remember').checked;
+  const result = form.querySelector('.login-result');
   if (!user) { result.textContent = '⚠️ 请输入用户名'; return; }
   if (!pass) { result.textContent = '⚠️ 请输入密码'; return; }
-  result.textContent = '发送中…';
+  result.textContent = '登录中…';
   try {
     const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/password`, {
       method: 'POST',
       body: JSON.stringify({ username: user, password: pass }),
     });
-    form.querySelector('.pw-pass').value = '';
+    if (remember) {
+      saveCred(mac, user, pass);
+    } else {
+      clearCred(mac);
+    }
     if (data.delivery === 'delivered') {
-      result.textContent = `✅ 已下发（${data.cmd_id}）`;
+      result.textContent = `✅ 已发送登录凭据，主机应正在自动登录（${data.cmd_id}）`;
     } else if (data.delivery === 'queued') {
-      result.textContent = `⏳ 主机离线，已暂存待补发（有效期至 ${data.expire_at || '-'}）`;
+      result.textContent = `⏳ 主机离线，凭据已暂存，上线后自动登录（有效期至 ${data.expire_at || '-'}）`;
     } else {
       result.textContent = '⚠️ ' + JSON.stringify(data);
     }
   } catch (e) {
     result.textContent = '❌ ' + e.message;
+  }
+}
+
+async function deleteHost(mac, btn) {
+  if (!confirm(`确定删除主机 ${mac}？\n删除后该主机再次开机报备时会重新出现在列表。`)) return;
+  btn.disabled = true;
+  try {
+    await api(`/api/v1/hosts/${encodeURIComponent(mac)}`, { method: 'DELETE' });
+    await refreshHosts();
+  } catch (e) {
+    alert('删除失败：' + e.message);
+    btn.disabled = false;
   }
 }
 

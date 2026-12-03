@@ -185,6 +185,46 @@ func TestRegisterMACMustMatchCert(t *testing.T) {
 	}
 }
 
+func TestDeleteHost(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	// 注册一台主机
+	regBody := map[string]any{"mac": testMAC,
+		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
+	resp, _ := doReq(t, env.host, http.MethodPost, env.srv.URL+"/api/v1/hosts/register", "", "", regBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("注册 = %d", resp.StatusCode)
+	}
+	// 删除
+	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.srv.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("删除 = %d", resp.StatusCode)
+	}
+	// 列表应为空
+	resp, raw := doReq(t, env.noCert, http.MethodGet, env.srv.URL+"/api/v1/hosts", "admin", "admin-pass", nil)
+	var list struct {
+		Hosts []registry.HostView `json:"hosts"`
+	}
+	_ = json.Unmarshal(raw, &list)
+	if len(list.Hosts) != 0 {
+		t.Fatalf("删除后列表应空: %+v", list.Hosts)
+	}
+	// 重复删除 → 404
+	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.srv.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("重复删除应 404，得到 %d", resp.StatusCode)
+	}
+}
+
+func TestDeleteHostRequiresAuth(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.srv.Close()
+	resp, _ := doReq(t, env.noCert, http.MethodDelete, env.srv.URL+"/api/v1/hosts/"+testMAC, "", "", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("无认证删除应 401，得到 %d", resp.StatusCode)
+	}
+}
+
 func TestHeartbeatFlow(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.srv.Close()

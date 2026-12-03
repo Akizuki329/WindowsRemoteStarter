@@ -126,6 +126,18 @@ func (r *Registry) Register(mac string, req RegisterRequest) error {
 	return nil
 }
 
+// Remove 删除主机记录；不存在返回 false。
+func (r *Registry) Remove(mac string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	mac = config.NormalizeMAC(mac)
+	if _, ok := r.entries[mac]; !ok {
+		return false
+	}
+	delete(r.entries, mac)
+	return true
+}
+
 // Heartbeat 心跳：更新 LastSeen，非在线状态转在线。
 func (r *Registry) Heartbeat(mac string) error {
 	e := r.Get(mac)

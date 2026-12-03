@@ -231,6 +231,7 @@ heartbeat_interval_s: 60
 | GET | /api/v1/hosts | Basic Auth | 主机列表 + 状态 |
 | POST | /api/v1/hosts/{mac}/wake | Basic Auth | 发送 WOL 亮机 |
 | POST | /api/v1/hosts/{mac}/password | Basic Auth | 下发密码（用户名必填） |
+| DELETE | /api/v1/hosts/{mac} | Basic Auth | 主动删除主机记录 |
 | GET | /api/v1/hosts/{mac}/status | Basic Auth | 查询下发结果 |
 | GET | /healthz | 无 | 容器健康检查 |
 
