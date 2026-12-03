@@ -9,6 +9,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winreg.h>
 #include <wincrypt.h>
 #include <security.h>
 #include <schannel.h>
@@ -289,14 +290,16 @@ void HandleConnection(SOCKET s, const std::string& thumbprint, IPasswordReceiver
     std::string request;
     int statusCode = 404;
     std::string responseBody = "{\"status\":2}";
+    bool doShutdown = false;
+    bool doReboot = false;
 
     if (ReadHttpRequest(tls, request)) {
         size_t lineEnd = request.find("\r\n");
         std::string firstLine = request.substr(0, lineEnd);
-        if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/password") != std::string::npos) {
-            size_t hdrEnd = request.find("\r\n\r\n");
-            std::string body = (hdrEnd == std::string::npos) ? "" : request.substr(hdrEnd + 4);
+        size_t hdrEnd = request.find("\r\n\r\n");
+        std::string body = (hdrEnd == std::string::npos) ? "" : request.substr(hdrEnd + 4);
 
+        if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/password") != std::string::npos) {
             json::Value v;
             std::string perr;
             if (json::Value::Parse(body, v, &perr) && v.isObject()) {
@@ -321,6 +324,23 @@ void HandleConnection(SOCKET s, const std::string& thumbprint, IPasswordReceiver
                 statusCode = 200;
                 responseBody = "{\"cmd_id\":\"\",\"status\":2}";
             }
+        } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/shutdown") != std::string::npos) {
+            std::string cmdId;
+            json::Value v;
+            std::string perr;
+            if (json::Value::Parse(body, v, &perr) && v.isObject()) {
+                if (const auto* c = v.find("cmd_id"); c && c->isString()) cmdId = c->asString();
+                if (const auto* c = v.find("reboot"); c && c->isBool()) doReboot = c->asBool();
+                statusCode = 200;
+                responseBody = "{\"cmd_id\":\"" + JsonEscape(cmdId) + "\",\"status\":0}";
+                doShutdown = true;
+            } else {
+                statusCode = 200;
+                responseBody = "{\"cmd_id\":\"\",\"status\":2}";
+            }
+        } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/ping") != std::string::npos) {
+            statusCode = 200;
+            responseBody = "{\"ok\":true}";
         }
     }
 
@@ -336,6 +356,14 @@ void HandleConnection(SOCKET s, const std::string& thumbprint, IPasswordReceiver
     CertFreeCertificateContext(caCert);
     shutdown(s, SD_BOTH);
     closesocket(s);
+
+    // ACK has been written above; give it a moment to reach the NAS, then act.
+    if (doShutdown) {
+        Log(LogLevel::Info, "收到%s命令，正在执行", doReboot ? "重启" : "关机");
+        Sleep(500);
+        InitiateSystemShutdownExW(nullptr, nullptr, 0, TRUE, doReboot,
+                                  SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER);
+    }
 }
 
 } // namespace
