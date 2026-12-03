@@ -297,8 +297,12 @@ bool EnrollAndInstall(const std::string& mac,
     // 4. Validate chain + CN.
     if (!ValidateIssuedCert(certPem, caPem, mac, err)) return false;
 
-    // 5. Install CA + import cert/key into LocalMachine\My.
-    if (!caPem.empty()) InstallCaToRoot(caPem, err);
+    // 5. Remove any previous cert with the same CN (re-enrollment / CA rotation
+    //    would otherwise leave multiple certs sharing one CN), install the CA, and
+    //    import the new cert + key into LocalMachine\My.
+    DeleteHostCertificate(mac);
+    if (!caPem.empty() && !InstallCaToRoot(caPem, err))
+        Log(LogLevel::Warn, "CA 安装到受信任根失败: %s", err.c_str());
     if (!ImportCertWithKey(certPem, pkey.get(), err)) return false;
 
     return true;

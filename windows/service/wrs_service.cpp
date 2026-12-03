@@ -95,9 +95,13 @@ void RunServiceWorker(HANDLE stopEvent) {
                 }, err);
             if (ok) {
                 thumbprint.clear();
-                crypto::FindHostCertificate(mac, thumbprint);
-                Log(LogLevel::Info, "证书已签发并安装，进入报备");
-                st = State::Registering;
+                if (!crypto::FindHostCertificate(mac, thumbprint)) {
+                    Log(LogLevel::Error, "证书安装后未能在存储中找到，重试申请");
+                    st = State::Enrolling;
+                } else {
+                    Log(LogLevel::Info, "证书已签发并安装，进入报备");
+                    st = State::Registering;
+                }
             } else {
                 Log(LogLevel::Warn, "%s", err.c_str());
             }
@@ -106,8 +110,9 @@ void RunServiceWorker(HANDLE stopEvent) {
         case State::Registering: {
             std::string err;
             int hbOut = 0;
+            bool certError = false;
             if (http::RegisterHost(cfg.nas_url, mac, thumbprint, BuildRegisterBody(cfg, mac),
-                                   hbOut, err)) {
+                                   hbOut, err, &certError)) {
                 if (hbOut > 0) hbInterval = hbOut;
                 Log(LogLevel::Info, "报备成功 (heartbeat=%ds)，启动监听", hbInterval);
                 listener.Start(cfg.listen_port, thumbprint, &holder);
@@ -115,6 +120,12 @@ void RunServiceWorker(HANDLE stopEvent) {
                 hbFails = 0;
                 lastHb = GetTickCount64();
                 st = State::Registered;
+            } else if (certError) {
+                // NAS rejected the client certificate -> re-enroll from scratch.
+                Log(LogLevel::Warn, "报备被拒（证书无效），删除证书重新申请: %s", err.c_str());
+                crypto::DeleteHostCertificate(mac);
+                thumbprint.clear();
+                st = State::Enrolling;
             } else {
                 Log(LogLevel::Error, "报备失败: %s", err.c_str());
             }

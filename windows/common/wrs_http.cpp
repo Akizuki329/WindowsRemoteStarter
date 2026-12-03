@@ -12,13 +12,6 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
 
-// Not declared by the public winhttp.h; documented for WINHTTP_OPTION_CLIENT_CERT_CONTEXT.
-typedef struct _WINHTTP_CLIENT_CERT_CONTEXT {
-    DWORD cbSize;
-    HCERTSTORE hCertStore;
-    PCCERT_CONTEXT pCertContext;
-} WINHTTP_CLIENT_CERT_CONTEXT;
-
 namespace wrs::http {
 
 namespace {
@@ -111,11 +104,14 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
             pCert = CertFindCertificateInStore(hStore, X509_ASN_ENCODING, 0,
                                                CERT_FIND_SHA1_HASH, &blob, nullptr);
             if (pCert) {
-                WINHTTP_CLIENT_CERT_CONTEXT ctx{};
-                ctx.cbSize = sizeof(ctx);
-                ctx.hCertStore = hStore;
-                ctx.pCertContext = pCert;
-                WinHttpSetOption(hReq, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, &ctx, sizeof(ctx));
+                // WINHTTP_OPTION_CLIENT_CERT_CONTEXT takes the CERT_CONTEXT struct
+                // itself (sizeof(CERT_CONTEXT)), not a wrapper struct.
+                if (!WinHttpSetOption(hReq, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+                                      (LPVOID)pCert, sizeof(CERT_CONTEXT))) {
+                    Log(LogLevel::Error, "设置客户端证书失败 (%d)", GetLastError());
+                }
+            } else {
+                Log(LogLevel::Error, "未找到主机客户端证书 (指纹 %s)", clientCertThumbprint.c_str());
             }
         }
     } else {
@@ -211,7 +207,9 @@ EnrollOutcome Enroll(const std::string& baseUrl, const std::string& mac,
 bool RegisterHost(const std::string& baseUrl, const std::string& mac,
                   const std::string& clientCertThumbprint,
                   const std::string& jsonRegisterBody,
-                  int& heartbeatIntervalS, std::string& err) {
+                  int& heartbeatIntervalS, std::string& err,
+                  bool* certError) {
+    if (certError) *certError = false;
     Response r = PostJson(baseUrl, kApiRegister, jsonRegisterBody,
                           /*verifyServerCert=*/true, clientCertThumbprint, 10000);
     if (!r.ok) { err = r.error; return false; }
@@ -220,6 +218,8 @@ bool RegisterHost(const std::string& baseUrl, const std::string& mac,
     if (!json::Value::Parse(r.body, v, &perr)) { err = "响应解析失败: " + perr; return false; }
     if (r.status != 200) {
         err = v["msg"].isString() ? v["msg"].asString() : ("HTTP " + std::to_string(r.status));
+        // 403 on /register => NAS rejected the client certificate (code 2002).
+        if (r.status == 403 && certError) *certError = true;
         return false;
     }
     if (const auto* p = v.find("heartbeat_interval_s"); p && p->isNumber())

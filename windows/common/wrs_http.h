@@ -39,10 +39,13 @@ EnrollOutcome Enroll(const std::string& baseUrl, const std::string& mac,
                      const std::vector<std::string>& ips, int timeoutMs);
 
 // Register (mTLS). On success sets heartbeatIntervalS from the response.
+// certError (optional) is set true when the NAS rejected the client certificate
+// (HTTP 403 / code 2002), so the caller can trigger re-enrollment.
 bool RegisterHost(const std::string& baseUrl, const std::string& mac,
                   const std::string& clientCertThumbprint,
                   const std::string& jsonRegisterBody,
-                  int& heartbeatIntervalS, std::string& err);
+                  int& heartbeatIntervalS, std::string& err,
+                  bool* certError = nullptr);
 
 // Heartbeat (mTLS).
 bool Heartbeat(const std::string& baseUrl, const std::string& mac,
