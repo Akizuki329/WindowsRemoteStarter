@@ -96,10 +96,12 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
     }
 
     // Build a KerbInteractiveUnlockLogon blob (Winlogon expects the LogonId field).
-    // Local account -> empty domain; LogonId = {0,0} for a fresh logon.
+    // Local account -> domain "." (Negotiate package rejects an empty domain).
+    const wchar_t kDot[] = L".";
+    size_t domBytes = sizeof(kDot);   // 2 wchar_t (incl. NUL)
     size_t userBytes = (user.size() + 1) * sizeof(wchar_t);
     size_t passBytes = (pass.size() + 1) * sizeof(wchar_t);
-    size_t total = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON) + userBytes + passBytes;
+    size_t total = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON) + domBytes + userBytes + passBytes;
 
     KERB_INTERACTIVE_UNLOCK_LOGON* pkil =
         static_cast<KERB_INTERACTIVE_UNLOCK_LOGON*>(CoTaskMemAlloc(total));
@@ -107,12 +109,15 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
     SecureZeroMemory(pkil, total);
 
     pkil->Logon.MessageType = KerbInteractiveLogon;
-    pkil->Logon.LogonDomainName.Length = 0;
-    pkil->Logon.LogonDomainName.MaximumLength = 0;
-    pkil->Logon.LogonDomainName.Buffer = nullptr;
     // pkil->LogonId already {0,0} from SecureZeroMemory.
 
     BYTE* cur = reinterpret_cast<BYTE*>(pkil + 1);
+    pkil->Logon.LogonDomainName.Buffer = reinterpret_cast<PWSTR>(cur);
+    pkil->Logon.LogonDomainName.Length = sizeof(wchar_t);
+    pkil->Logon.LogonDomainName.MaximumLength = (USHORT)domBytes;
+    memcpy(cur, kDot, domBytes);
+    cur += domBytes;
+
     pkil->Logon.UserName.Buffer = reinterpret_cast<PWSTR>(cur);
     pkil->Logon.UserName.Length = (USHORT)(user.size() * sizeof(wchar_t));
     pkil->Logon.UserName.MaximumLength = (USHORT)userBytes;
