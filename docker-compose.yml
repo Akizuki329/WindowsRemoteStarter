@@ -6,6 +6,11 @@
 #
 # 首次启动会自动生成私有 CA 与 NAS 服务器证书（写入 ./certs），
 # 并直接根据环境变量生成运行配置：宿主机不需要安装 Go，也不需要手工准备 config.yaml。
+#
+# 国内网络环境拉取基础镜像失败时，任选其一：
+#   a) 给 dockerd 进程配代理（见根 README「国内网络环境的三个坑」）
+#   b) /etc/docker/daemon.json 配置 registry-mirrors（如 https://docker.m.daocloud.io）
+# 构建时 Go 依赖走 .env 的 WRS_GOPROXY（默认 goproxy.cn），与上述无关。
 services:
   wrs-nas:
     build:

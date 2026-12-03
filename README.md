@@ -40,6 +40,7 @@ docker compose up -d --build
 |---|---|
 | `WRS_ADMIN_USER` / `WRS_ADMIN_PASSWORD` | 前端登录账号；明文密码在容器启动时用 bcrypt 哈希，不落盘 |
 | `WRS_ADMIN_PASSWORD_HASH` | 可选，直接提供 bcrypt 哈希（与明文密码二选一） |
+| `WRS_GOPROXY` | 构建镜像时拉取 Go 依赖的模块代理；默认 `https://goproxy.cn,direct`（国内源），能直连外网的环境可改为 `https://proxy.golang.org,direct` |
 | `WRS_NAS_IP` / `WRS_NAS_HOST` | NAS 的局域网 IP / 域名，写入证书 SAN（浏览器与 Windows 主机都用它访问） |
 | `WRS_CERT_DIR` | 证书目录（默认 `/certs`，对应 `./certs` 挂载） |
 | `WRS_AUTO_CERTS` | 默认 `true`：证书缺失时自动生成，已有有效证书不覆盖 |
@@ -50,6 +51,40 @@ docker compose up -d --build
 > 已有证书时直接放进 `certs/` 即可（例如 `bash nas/scripts/gen-certs.sh certs nas.local <NAS_IP>`）；
 > 自动生成只重签本私有 CA 管理的证书，非本 CA 签发的外部证书（如 Let's Encrypt）原样保留。
 > 也可以设置 `WRS_AUTO_CERTS=false` 并自行指定 `WRS_TLS_CERT` / `WRS_TLS_KEY` / `WRS_CA_CERT` / `WRS_CA_KEY`。
+
+### 国内网络环境的三个坑（已实测踩过）
+
+**① 拉取基础镜像超时（`golang:1.27-alpine` 等）**
+
+`docker pull` 由 dockerd 进程执行，**不受 `daemon.json` 的 `proxies` 字段影响**（该字段在新版 Docker/BuildKit 中已失效，是死配置）。需要给 dockerd 进程本身配置代理：
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+sudo tee /etc/systemd/system/docker.service.d/http-proxy.conf > /dev/null <<'EOF'
+[Service]
+Environment="HTTP_PROXY=http://127.0.0.1:7897"
+Environment="HTTPS_PROXY=http://127.0.0.1:7897"
+Environment="NO_PROXY=localhost,127.0.0.1"
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart docker
+```
+
+（`7897` 换成你自己的代理端口；没有代理时可改用 registry-mirrors，见 docker-compose.yml 顶部注释。）
+
+**② 构建容器内 `go mod download` 超时**
+
+构建容器（BuildKit）不继承 dockerd 的代理，Go 依赖默认直连被墙的 `proxy.golang.org`。已通过 `.env` 的 `WRS_GOPROXY` 解决（默认走 goproxy.cn，见上表），无需额外操作。
+
+**③ 容器报 `permission denied` 读不了 `certs/` 里的证书**
+
+compose 配了 `cap_drop: [ALL]`，容器内的 root 没有绕过文件权限的能力。如果 `certs/` 是宿主机普通用户预先生成的（属主非 root、私钥 600），容器就读取失败并循环重启（日志：`读取 CA 私钥 ... permission denied`）。
+
+修复：把属主改为 root，或直接删掉 `certs/` 让容器首次启动自建（docker 自动创建的挂载目录属主即 root，无此问题）：
+
+```bash
+sudo chown -R root:root certs
+docker compose restart wrs-nas
+```
 
 ### 2. 部署 Windows 目标主机
 
