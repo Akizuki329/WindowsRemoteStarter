@@ -14,7 +14,7 @@
 #        0 4 * * * WRS_CF_API_TOKEN=你的CF_Token /bin/bash <仓库路径>/nas/scripts/le-renew.sh renew
 set -euo pipefail
 
-DOMAIN="${WRS_LE_DOMAIN:-test.mtsum.us}"
+DOMAIN="${WRS_LE_DOMAIN:-nas.local}"
 EMAIL="${WRS_LE_EMAIL:-admin@example.com}"
 CF_TOKEN="${WRS_CF_API_TOKEN:-}"
 CONTAINER="${WRS_CONTAINER:-wrs-nas}"

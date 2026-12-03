@@ -10,6 +10,8 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/wrs-nas ./cmd/server
 
 FROM scratch
+# scratch 无根证书库：拷贝构建镜像的 CA 包，供出站 HTTPS 验证（LE 签发/续期、Cloudflare API）
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/wrs-nas /wrs-nas
 EXPOSE 8443
 EXPOSE 9/udp

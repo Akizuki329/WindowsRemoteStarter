@@ -181,7 +181,7 @@ func TestAutoCertsFromEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("WRS_CERT_DIR", dir)
 	t.Setenv("WRS_AUTO_CERTS", "yes")
-	t.Setenv("WRS_NAS_IP", "192.168.3.201,127.0.0.1")
+	t.Setenv("WRS_NAS_IP", "192.168.1.50,127.0.0.1")
 	t.Setenv("WRS_NAS_HOST", "nas.local")
 	t.Setenv("WRS_ADMIN_PASSWORD", "pw")
 
@@ -195,7 +195,7 @@ func TestAutoCertsFromEnv(t *testing.T) {
 	if got, want := cfg.Server.TLSKey, filepath.Join(dir, "nas.key"); got != want {
 		t.Errorf("TLSKey = %q, 期望 %q", got, want)
 	}
-	if len(cfg.CertIPs) != 2 || cfg.CertIPs[0] != "192.168.3.201" {
+	if len(cfg.CertIPs) != 2 || cfg.CertIPs[0] != "192.168.1.50" {
 		t.Errorf("CertIPs = %v", cfg.CertIPs)
 	}
 

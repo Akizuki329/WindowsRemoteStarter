@@ -38,6 +38,17 @@ func newMockHost(t *testing.T, ca *testutil.MiniCA, mac string) (*httptest.Serve
 		ack := AckMessage{CmdID: msg.CmdID, Status: AckOK}
 		_ = json.NewEncoder(w).Encode(ack)
 	})
+	mux.HandleFunc("POST /api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /api/v1/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		var msg ShutdownMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(AckMessage{CmdID: msg.CmdID, Status: AckOK})
+	})
 	srv := httptest.NewUnstartedServer(mux)
 	srv.TLS = &tls.Config{
 		Certificates: []tls.Certificate{hostCert},
@@ -58,6 +69,37 @@ func newNASClientCert(t *testing.T, ca *testutil.MiniCA) tls.Certificate {
 		t.Fatal(err)
 	}
 	return cert
+}
+
+func TestSendShutdownAndPing(t *testing.T) {
+	ca := testutil.NewMiniCA(t)
+	srv, _ := newMockHost(t, ca, "aa:bb:cc:dd:ee:ff")
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	cli := New(ca.Pool, newNASClientCert(t, ca))
+
+	// 关机命令
+	status, err := cli.SendShutdown(addr, ShutdownMessage{CmdID: "cmd-shutdown", Reboot: false, TS: 123})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != AckOK {
+		t.Fatalf("关机 ACK = %d", status)
+	}
+
+	// 主动探测
+	if err := cli.Ping(addr); err != nil {
+		t.Fatalf("Ping 失败: %v", err)
+	}
+}
+
+func TestPingUnreachable(t *testing.T) {
+	ca := testutil.NewMiniCA(t)
+	cli := New(ca.Pool, newNASClientCert(t, ca))
+	if err := cli.Ping("127.0.0.1:1"); err == nil {
+		t.Fatal("不可达主机 Ping 应失败")
+	}
 }
 
 func TestSendPasswordMTLS(t *testing.T) {

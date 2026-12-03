@@ -31,7 +31,7 @@ auth:
 # auto_certs: true
 # cert_dir: "/certs"                 # 证书路径留空时以此为默认目录（WRS_CERT_DIR）
 # cert_hosts: ["nas.local"]          # 域名 SAN（WRS_NAS_HOST）
-# cert_ips: ["192.168.3.201"]        # 局域网 IP SAN（WRS_NAS_IP），务必填对
+# cert_ips: ["192.168.1.100"]        # 局域网 IP SAN（WRS_NAS_IP），务必填对
 
 enroll_timeout_s: 60             # 证书申请长连接等待审批的窗口（秒）
 host_cert_validity_s: 31536000   # 签发主机证书有效期（秒），默认 1 年

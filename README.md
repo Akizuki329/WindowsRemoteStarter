@@ -64,13 +64,13 @@ Windows 主机侧需区分两个地址：证书申请走 `8443`，报备/心跳�
 
 ```bash
 WRS_LE_ENABLE=true
-WRS_LE_DOMAIN=test.mtsum.us
+WRS_LE_DOMAIN=nas.local
 WRS_LE_EMAIL=你的邮箱
 WRS_CF_API_TOKEN=你的CF_API_Token   # 最小权限：Edit zone DNS
 ```
 
 - 容器启动时自动签发；**每天检查一次，剩余 < 5 天自动续签并热重载**（无需重启容器）
-- 之后访问 `https://test.mtsum.us:8443` 浏览器零告警
+- 之后访问 `https://nas.local:8443` 浏览器零告警
 - 主机端口 8444 不受影响，仍走 WRS 自签 mTLS
 - 宿主机形态备选：`nas/scripts/le-renew.sh`（acme.sh + cron，详见脚本头注释）
 

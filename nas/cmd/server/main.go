@@ -89,7 +89,7 @@ func main() {
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
 
 	// Let's Encrypt（管理端口证书，可选）：启动时签发/续签 + 每日检查自动续期
-	leMgr := le.New(cfg.LE.Enable, cfg.LE.Domain, cfg.LE.Email, cfg.LE.CertDir)
+	leMgr := le.New(cfg.LE.Enable, cfg.LE.Staging, cfg.LE.Domain, cfg.LE.Email, cfg.LE.CertDir)
 	if err := leMgr.Ensure(ctx); err != nil {
 		log.Fatalf("Let's Encrypt 证书准备失败: %v", err)
 	}
