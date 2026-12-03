@@ -62,6 +62,28 @@ bool CredentialState::Get(std::wstring& user, std::wstring& pass) const {
     return ok;
 }
 
+void CredentialState::Clear() {
+    EnterCriticalSection(&cs);
+    username.clear();
+    password.clear();
+    hasPassword = false;
+    LeaveCriticalSection(&cs);
+    if (readyEvent) ResetEvent(readyEvent);
+}
+
+void CredentialState::RecordFailure() {
+    EnterCriticalSection(&cs);
+    ++failures;
+    LeaveCriticalSection(&cs);
+}
+
+int CredentialState::FailureCount() const {
+    EnterCriticalSection(&cs);
+    int n = failures;
+    LeaveCriticalSection(&cs);
+    return n;
+}
+
 CredentialState& State() { return g_state; }
 
 namespace {
