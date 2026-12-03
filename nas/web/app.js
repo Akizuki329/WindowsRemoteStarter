@@ -79,6 +79,7 @@ function showMain(user) {
 // ==================== 轮询 ====================
 let pollTimer = null;
 let formState = null; // 重渲染时保留密码表单输入
+let probing = false; // 主动探测进行中（轮询不覆盖 connState 提示）
 
 function startPolling() {
   if (pollTimer) return;
@@ -98,12 +99,16 @@ async function refreshAll() {
 async function refreshHosts() {
   try {
     const data = await api('/api/v1/hosts');
-    connState.textContent = '已连接';
-    connState.className = 'badge ok';
+    if (!probing) {
+      connState.textContent = '已连接';
+      connState.className = 'badge ok';
+    }
     renderHosts(data.hosts || []);
   } catch (_) {
-    connState.textContent = '连接失败';
-    connState.className = 'badge err';
+    if (!probing) {
+      connState.textContent = '连接失败';
+      connState.className = 'badge err';
+    }
   }
 }
 
@@ -295,6 +300,7 @@ function renderHosts(hosts) {
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
         <button class="btn btn-danger" data-del="${escapeHtml(h.mac)}">删除</button>
+        <span class="action-result"></span>
       </div>
       <form class="login-form" data-login="${escapeHtml(h.mac)}">
         <input class="login-user" placeholder="用户名" autocomplete="username">
@@ -343,14 +349,18 @@ function bindEvents() {
 
 // ==================== 动作 ====================
 async function wakeHost(mac, btn) {
+  const result = btn.parentElement.querySelector('.action-result');
   btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> 亮机中…';
+  result.textContent = '';
   try {
     await api(`/api/v1/hosts/${encodeURIComponent(mac)}/wake`, { method: 'POST', body: '{}' });
-    connState.textContent = '亮机命令已发送';
-    connState.className = 'badge ok';
+    btn.textContent = '亮机';
+    result.textContent = '✅ 亮机命令已发送，等待主机上线…';
     await refreshHosts();
   } catch (e) {
-    alert('亮机失败：' + e.message);
+    btn.textContent = '亮机';
+    result.textContent = '❌ 亮机失败：' + e.message;
   } finally {
     btn.disabled = false;
   }
@@ -422,15 +432,20 @@ async function deleteHost(mac, btn) {
 
 async function shutdownHost(mac, btn) {
   if (!confirm(`确定关闭主机 ${mac}？\n命令送达后主机将立即关机。`)) return;
+  const result = btn.parentElement.querySelector('.action-result');
   btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> 关机中…';
+  result.textContent = '';
   try {
     const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/shutdown`, {
       method: 'POST',
       body: '{}',
     });
-    alert(data.msg || '关机命令已送达，点击「刷新探测」确认结果');
+    btn.textContent = '关机';
+    result.textContent = '✅ ' + (data.msg || '关机命令已送达，点击「刷新探测」确认结果');
   } catch (e) {
-    alert('关机失败：' + e.message);
+    btn.textContent = '关机';
+    result.textContent = '❌ 关机失败：' + e.message;
   } finally {
     btn.disabled = false;
   }
@@ -438,7 +453,8 @@ async function shutdownHost(mac, btn) {
 
 // 主动探测：对每台主机发 ping（有回应=在线/无回应=已关机），更新状态
 async function refreshByProbe() {
-  connState.textContent = '探测中…';
+  probing = true;
+  connState.innerHTML = '<span class="spinner"></span> 探测中…';
   connState.className = 'badge';
   try {
     const data = await api('/api/v1/hosts');
@@ -453,6 +469,8 @@ async function refreshByProbe() {
   } catch (e) {
     connState.textContent = '探测失败';
     connState.className = 'badge err';
+  } finally {
+    probing = false;
   }
 }
 
