@@ -86,6 +86,16 @@ sudo chown -R root:root certs
 docker compose restart wrs-nas
 ```
 
+**④ 容器 Up 但端口不通（`lsof -i:8443` 无监听、`docker ps` 的 PORTS 列为空）**
+
+容器进程正常但**没接入任何网络**（`docker inspect` 看到 `NetworkSettings.Networks` 为 `{}`）——通常发生在重启 Docker daemon 之后，compose 的自定义网络与旧容器关联断裂。`docker restart` 无效，必须重建：
+
+```bash
+docker compose down && docker compose up -d
+```
+
+（`./certs` 是 bind 挂载，down/up 不影响证书；`down` 不带 `-v` 也不会删任何数据卷。）
+
 ### 2. 部署 Windows 目标主机
 
 ```powershell
