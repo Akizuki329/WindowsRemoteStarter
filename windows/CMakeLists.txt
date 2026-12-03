@@ -89,3 +89,14 @@ foreach(tgt WRSHostService WRSHostManager WRSProvider)
     COMMENT "Signing ${tgt}"
   )
 endforeach()
+
+# Copy the code-signing public cert next to the GUI so the installer can import it
+# into each target machine's trusted stores.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/certs/wrs-codesign.cer")
+  add_custom_command(TARGET WRSHostManager POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/certs/wrs-codesign.cer"
+      "$<TARGET_FILE_DIR:WRSHostManager>"
+    COMMENT "Copying wrs-codesign.cer"
+  )
+endif()

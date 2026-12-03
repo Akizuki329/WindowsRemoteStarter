@@ -42,16 +42,27 @@ if ($Setup) {
     } else {
         Write-Host "Reusing existing cert thumbprint=$($cert.Thumbprint)"
     }
-    # Trust it so the credential provider is accepted.
-    $bytes = $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
-    $trust = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
-    foreach ($storeName in @("Root", "TrustedPublisher")) {
-        $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, "LocalMachine")
-        $store.Open("ReadWrite")
-        $store.Add($trust)
-        $store.Close()
-        Write-Host "Added to trusted store $storeName"
+    # Trust it so the credential provider is accepted (needs admin; non-fatal).
+    try {
+        $bytes = $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
+        $trust = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
+        foreach ($storeName in @("Root", "TrustedPublisher")) {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, "LocalMachine")
+            $store.Open("ReadWrite")
+            $store.Add($trust)
+            $store.Close()
+            Write-Host "Added to trusted store $storeName"
+        }
+    } catch {
+        Write-Host "WARNING: could not add to trusted stores (run as admin to trust): $($_.Exception.Message)"
     }
+    # Export the public cert (.cer) so it can be bundled with the release and
+    # imported automatically by the GUI installer on every target machine.
+    $cerDir = Join-Path $PSScriptRoot "..\certs"
+    New-Item -ItemType Directory -Force $cerDir | Out-Null
+    $cerPath = Join-Path $cerDir "wrs-codesign.cer"
+    Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
+    Write-Host "Exported public cert to $cerPath"
 }
 
 if (-not $cert) {

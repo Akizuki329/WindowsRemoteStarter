@@ -7,12 +7,15 @@
 #include "wrs_util.h"
 
 #include <windows.h>
+#include <wincrypt.h>
 #include <objbase.h>
 
 #include <string>
+#include <vector>
 #include <cwchar>
 
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "crypt32.lib")
 
 namespace wrs::manager {
 
@@ -105,6 +108,49 @@ bool UnregisterCredentialProvider(std::string& err) {
     std::wstring dst = L"C:\\Program Files\\WRS\\WRSProvider.dll";
     if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES) return true; // not installed
     return RunRegsvr32(dst, true, err);
+}
+
+bool TrustCodeSigningCert(std::string& err) {
+    // Resolve wrs-codesign.cer (next to the GUI, then Program Files\WRS).
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring dir(self);
+    size_t slash = dir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) dir.resize(slash + 1);
+    std::wstring cerPath = dir + L"wrs-codesign.cer";
+    if (GetFileAttributesW(cerPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        cerPath = L"C:\\Program Files\\WRS\\wrs-codesign.cer";
+        if (GetFileAttributesW(cerPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            err = "未找到 wrs-codesign.cer（请与 GUI 放同一目录）";
+            return false;
+        }
+    }
+
+    HANDLE h = CreateFileW(cerPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = "读取 wrs-codesign.cer 失败"; return false; }
+    DWORD size = GetFileSize(h, nullptr);
+    std::vector<BYTE> der(size ? size : 1);
+    DWORD read = 0;
+    ReadFile(h, der.data(), size, &read, nullptr);
+    CloseHandle(h);
+    if (read == 0) { err = "wrs-codesign.cer 为空"; return false; }
+
+    PCCERT_CONTEXT ctx = CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), read);
+    if (!ctx) { err = "解析 wrs-codesign.cer 失败"; return false; }
+
+    bool ok = true;
+    for (const wchar_t* storeName : { L"Root", L"TrustedPublisher" }) {
+        HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
+                                         CERT_SYSTEM_STORE_LOCAL_MACHINE, storeName);
+        if (!store) { ok = false; continue; }
+        if (!CertAddCertificateContextToStore(store, ctx, CERT_STORE_ADD_REPLACE_EXISTING, nullptr))
+            ok = false;
+        CertCloseStore(store, 0);
+    }
+    CertFreeCertificateContext(ctx);
+    if (!ok) err = "导入代码签名证书到受信任存储失败";
+    return ok;
 }
 
 bool RegisterService(std::string& err) {

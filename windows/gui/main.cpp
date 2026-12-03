@@ -140,6 +140,11 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case IDC_REGISTER: {
             SaveConfigFromDlg(hwnd);
             std::string err;
+            if (wrs::manager::TrustCodeSigningCert(err)) {
+                AppendLog(hwnd, L"代码签名证书已导入受信任存储。");
+            } else {
+                AppendLog(hwnd, wrs::Utf8ToWide("代码签名证书导入失败: " + err));
+            }
             if (wrs::manager::RegisterService(err)) {
                 AppendLog(hwnd, L"Windows 服务已注册（开机自启，LocalSystem）。");
             } else {
