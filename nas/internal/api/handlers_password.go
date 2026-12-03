@@ -38,29 +38,35 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	cmdID := newCmdID()
 
-	// 主机在线：立即反向下发
-	if addr, ok := e.ListenAddr(); ok {
+	// 主机在线：按候选地址顺序 fallback 反向下发（多网卡场景首选可达 IP）
+	addrs := e.ListenAddrs()
+	if len(addrs) > 0 {
 		msg := pusher.PasswordMessage{
 			CmdID:    cmdID,
 			Username: body.Username,
 			Password: body.Password,
 			TS:       time.Now().Unix(),
 		}
-		status, err := s.pusher.SendPassword(addr, msg)
-		if err == nil && status == pusher.AckOK {
-			s.NoteCmd(cmdID, "ack_ok", mac)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok": true, "delivery": "delivered", "cmd_id": cmdID,
-			})
-			return
+		var lastErr error
+		for _, addr := range addrs {
+			status, err := s.pusher.SendPassword(addr, msg)
+			if err == nil && status == pusher.AckOK {
+				s.NoteCmd(cmdID, "ack_ok", mac)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok": true, "delivery": "delivered", "cmd_id": cmdID,
+				})
+				return
+			}
+			if err == nil {
+				// 主机已收到但处理失败
+				writeErr(w, http.StatusBadGateway, codePushFailed,
+					fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
+				return
+			}
+			lastErr = err
+			log.Printf("下发密码到 %s (%s) 失败（尝试下一候选）: %v", mac, addr, err)
 		}
-		if err == nil {
-			// 主机已收到但处理失败
-			writeErr(w, http.StatusBadGateway, codePushFailed,
-				fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
-			return
-		}
-		log.Printf("下发密码到 %s (%s) 失败，转暂存: %v", mac, addr, err)
+		_ = lastErr
 	}
 
 	// 主机离线或连接失败：暂存等待补发
@@ -121,6 +127,7 @@ func (s *Server) flushQueued(mac string) {
 		s.queue.Set(mac, p.CmdID, p.Username, p.Password)
 		return
 	}
+	_ = addr
 	defer secure.WipeBytes(p.Password)
 
 	msg := pusher.PasswordMessage{
@@ -129,15 +136,18 @@ func (s *Server) flushQueued(mac string) {
 		Password: string(p.Password),
 		TS:       time.Now().Unix(),
 	}
-	status, err := s.pusher.SendPassword(addr, msg)
-	if err != nil {
-		log.Printf("补发密码到 %s 失败: %v", mac, err)
-		s.NoteCmd(p.CmdID, "failed", err.Error())
-		return
+	// 多网卡 fallback：依次尝试所有候选地址
+	for _, a := range e.ListenAddrs() {
+		status, err := s.pusher.SendPassword(a, msg)
+		if err == nil && status == pusher.AckOK {
+			s.NoteCmd(p.CmdID, "ack_ok", mac)
+			return
+		}
+		if err == nil {
+			s.NoteCmd(p.CmdID, "failed", fmt.Sprintf("主机 ACK 状态码 %d", status))
+			return
+		}
+		log.Printf("补发密码到 %s 失败（尝试下一候选 %s）: %v", mac, a, err)
 	}
-	if status != pusher.AckOK {
-		s.NoteCmd(p.CmdID, "failed", fmt.Sprintf("主机 ACK 状态码 %d", status))
-		return
-	}
-	s.NoteCmd(p.CmdID, "ack_ok", mac)
+	s.NoteCmd(p.CmdID, "failed", "所有候选地址均不可达")
 }

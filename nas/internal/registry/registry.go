@@ -59,15 +59,16 @@ type NetworkInfo struct {
 
 // Entry 一台主机的运行时信息（全部来自报备）。
 type Entry struct {
-	mu         sync.RWMutex
-	MAC        string // 规范化 MAC（= 客户端证书 CN）
-	State      State
-	Hostname   string
-	OSInfo     string
-	IPs        []string
-	ListenPort int
-	LastSeen   time.Time
-	LastEvent  Event
+	mu          sync.RWMutex
+	MAC         string // 规范化 MAC（= 客户端证书 CN）
+	State       State
+	Hostname    string
+	OSInfo      string
+	IPs         []string
+	ListenPort  int
+	preferredIP string // 探测确认可达的 IP（反向下发优先使用）
+	LastSeen    time.Time
+	LastEvent   Event
 }
 
 // HostView 对外输出快照。
@@ -239,13 +240,49 @@ func (e *Entry) Online() bool {
 }
 
 // ListenAddr 返回反向下发地址（首个 IP:ListenPort）；非在线或无地址返回 false。
+// 兼容旧调用方：等价于 ListenAddrs()[0]。
 func (e *Entry) ListenAddr() (string, bool) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if e.State != StateOnline || len(e.IPs) == 0 || e.ListenPort <= 0 {
+	addrs := e.ListenAddrs()
+	if len(addrs) == 0 {
 		return "", false
 	}
-	return net.JoinHostPort(e.IPs[0], strconv.Itoa(e.ListenPort)), true
+	return addrs[0], true
+}
+
+// ListenAddrs 返回全部候选下发地址（首选可达 IP 排最前），按尝试顺序排列。
+// 主机可能上报多个网卡 IP（含虚拟网卡），调用方应依次 fallback 尝试。
+func (e *Entry) ListenAddrs() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.State != StateOnline || e.ListenPort <= 0 {
+		return nil
+	}
+	ips := append([]string(nil), e.IPs...)
+	out := make([]string, 0, len(ips))
+	// 首选 IP 排最前
+	if e.preferredIP != "" {
+		out = append(out, net.JoinHostPort(e.preferredIP, strconv.Itoa(e.ListenPort)))
+		for _, ip := range ips {
+			if ip != e.preferredIP {
+				out = append(out, net.JoinHostPort(ip, strconv.Itoa(e.ListenPort)))
+			}
+		}
+		return out
+	}
+	for _, ip := range ips {
+		out = append(out, net.JoinHostPort(ip, strconv.Itoa(e.ListenPort)))
+	}
+	return out
+}
+
+// SetPreferredIP 记录探测确认可达的 IP（反向下发优先使用）。
+func (e *Entry) SetPreferredIP(ip string) {
+	if ip == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.preferredIP = ip
 }
 
 // LastIP 返回主机最近报备的首个 IP（用于 WOL 定向发送）。

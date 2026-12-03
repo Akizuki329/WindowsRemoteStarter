@@ -3,7 +3,9 @@ package api
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"wrs-nas/internal/config"
@@ -74,6 +76,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 // handleShutdown 下发关机/重启命令（Basic Auth）。下发成功后不自动改状态——
 // 由前端「刷新」主动探测确认结果（主机无回应即已关机）。
+// 多网卡场景：按候选地址顺序 fallback（首选可达 IP 优先）。
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	mac := config.NormalizeMAC(r.PathValue("mac"))
 	e := s.reg.Get(mac)
@@ -81,8 +84,8 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
 		return
 	}
-	addr, ok := e.ListenAddr()
-	if !ok {
+	addrs := e.ListenAddrs()
+	if len(addrs) == 0 {
 		writeErr(w, http.StatusConflict, codeHostOffline, "主机当前离线")
 		return
 	}
@@ -92,23 +95,33 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	_ = decodeBody(r, &body)
 	cmdID := newCmdID()
 	msg := pusher.ShutdownMessage{CmdID: cmdID, Reboot: body.Reboot, TS: time.Now().Unix()}
-	status, err := s.pusher.SendShutdown(addr, msg)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, codePushFailed, "下发关机命令失败: "+err.Error())
-		return
+
+	var lastErr error
+	for _, addr := range addrs {
+		status, err := s.pusher.SendShutdown(addr, msg)
+		if err == nil && status == pusher.AckOK {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "cmd_id": cmdID,
+				"msg": "关机命令已送达，点击「刷新」确认结果（主机无回应即已关机）",
+			})
+			return
+		}
+		if err == nil {
+			// 主机已收到但处理失败：不 fallback（重复发送无意义）
+			writeErr(w, http.StatusBadGateway, codePushFailed,
+				fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
+			return
+		}
+		lastErr = err
+		log.Printf("关机命令经 %s 下发失败（尝试下一候选）: %v", addr, err)
 	}
-	if status != pusher.AckOK {
-		writeErr(w, http.StatusBadGateway, codePushFailed,
-			fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "cmd_id": cmdID,
-		"msg": "关机命令已送达，点击「刷新」确认结果（主机无回应即已关机）",
-	})
+	writeErr(w, http.StatusBadGateway, codePushFailed,
+		fmt.Sprintf("所有候选地址均不可达: %v", lastErr))
 }
 
-// handleRefreshHost 主动探测单台主机（Basic Auth）：ping 通 → online，不通 → offline。
+// handleRefreshHost 主动探测单台主机（Basic Auth）：
+// 并行 ping 全部候选 IP，第一个可达的设为"首选 IP"并置 online；全不可达 → offline。
+// 解决主机多网卡（虚拟网卡/VPN）上报多个 IP 时选错地址的问题。
 func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 	mac := config.NormalizeMAC(r.PathValue("mac"))
 	e := s.reg.Get(mac)
@@ -116,23 +129,51 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
 		return
 	}
-	addr, ok := e.ListenAddr()
-	if !ok {
+	addrs := e.ListenAddrs()
+	if len(addrs) == 0 {
 		// 无监听地址（未报备过 IP/端口）→ 直接置离线
 		_ = s.reg.MarkOffline(mac)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "offline", "probed": false})
 		return
 	}
-	if err := s.pusher.Ping(addr); err != nil {
-		// 无回应：置离线（可能已关机）
-		s.reg.MarkOffline(mac)
-		log.Printf("探测 %s 失败（视为离线）: %v", mac, err)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "offline", "probed": true})
+
+	// 并行探测：任一 IP 可达即在线（同时确定首选 IP）
+	type probeResult struct {
+		addr string
+		ip   string
+	}
+	reachable := make(chan probeResult, len(addrs))
+	var wg sync.WaitGroup
+	for _, addr := range addrs {
+		wg.Add(1)
+		go func(addr string) {
+			defer wg.Done()
+			if err := s.pusher.Ping(addr); err == nil {
+				host, _, _ := net.SplitHostPort(addr)
+				select {
+				case reachable <- probeResult{addr: addr, ip: host}:
+				default:
+				}
+			}
+		}(addr)
+	}
+	wg.Wait()
+	close(reachable)
+
+	if res, ok := <-reachable; ok {
+		e.SetPreferredIP(res.ip)
+		_ = s.reg.Heartbeat(mac)
+		log.Printf("探测 %s 成功（首选 IP %s）", mac, res.ip)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "state": "online", "probed": true, "reachable_ip": res.ip,
+		})
 		return
 	}
-	// 有回应：更新在线状态
-	_ = s.reg.Heartbeat(mac)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "online", "probed": true})
+
+	// 全部不可达：置离线（可能已关机）
+	_ = s.reg.MarkOffline(mac)
+	log.Printf("探测 %s 全部候选 IP 不可达（视为离线）", mac)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "offline", "probed": true})
 }
 
 // handleDeleteHost 主动删除主机记录（前端管理操作）。
