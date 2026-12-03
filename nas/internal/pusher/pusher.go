@@ -63,18 +63,14 @@ func (c *Client) SendPassword(addr string, msg PasswordMessage) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("序列化消息失败: %w", err)
 	}
-	resp, err := c.httpClient.Post("https://"+addr+"/api/v1/password",
-		"application/json", bytes.NewReader(body))
+	resp, err := c.post(addr, "/api/v1/password", body)
 	if err != nil {
-		return 0, fmt.Errorf("连接主机 %s 失败: %w", addr, err)
+		return 0, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		return 0, fmt.Errorf("读取回执失败: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("主机返回 HTTP %d: %s", resp.StatusCode, string(raw))
 	}
 	var ack AckMessage
 	if err := json.Unmarshal(raw, &ack); err != nil {
@@ -84,4 +80,64 @@ func (c *Client) SendPassword(addr string, msg PasswordMessage) (int, error) {
 		return 0, fmt.Errorf("回执 cmd_id 不匹配: %q != %q", ack.CmdID, msg.CmdID)
 	}
 	return ack.Status, nil
+}
+
+// ShutdownMessage 关机命令（无敏感数据，mTLS 通道保证来源可信）。
+type ShutdownMessage struct {
+	CmdID  string `json:"cmd_id"`
+	Reboot bool   `json:"reboot"` // true=重启，false=关机
+	TS     int64  `json:"ts"`
+}
+
+// SendShutdown 下发关机/重启命令，返回主机 ACK 状态码。
+func (c *Client) SendShutdown(addr string, msg ShutdownMessage) (int, error) {
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return 0, fmt.Errorf("序列化消息失败: %w", err)
+	}
+	resp, err := c.post(addr, "/api/v1/shutdown", body)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return 0, fmt.Errorf("读取回执失败: %w", err)
+	}
+	var ack AckMessage
+	if err := json.Unmarshal(raw, &ack); err != nil {
+		return 0, fmt.Errorf("解析回执失败: %w", err)
+	}
+	if ack.CmdID != msg.CmdID {
+		return 0, fmt.Errorf("回执 cmd_id 不匹配: %q != %q", ack.CmdID, msg.CmdID)
+	}
+	return ack.Status, nil
+}
+
+// Ping 主动探测主机是否在线（主机回应即在线；无回应/连接失败即离线）。
+func (c *Client) Ping(addr string) error {
+	resp, err := c.post(addr, "/api/v1/ping", []byte(`{"ts":0}`))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("主机返回 HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// post mTLS POST 通用封装。
+func (c *Client) post(addr, path string, body []byte) (*http.Response, error) {
+	resp, err := c.httpClient.Post("https://"+addr+path,
+		"application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("连接主机 %s 失败: %w", addr, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		resp.Body.Close()
+		return nil, fmt.Errorf("主机返回 HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+	return resp, nil
 }

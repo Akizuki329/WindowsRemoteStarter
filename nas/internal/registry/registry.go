@@ -138,6 +138,19 @@ func (r *Registry) Remove(mac string) bool {
 	return true
 }
 
+// MarkOffline 主动标记离线（探测失败/关机确认时调用）。
+func (r *Registry) MarkOffline(mac string) error {
+	e := r.Get(mac)
+	if e == nil {
+		return ErrUnknownHost
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.State = StateOffline
+	e.LastEvent = Event{Type: "probe_failed", Time: time.Now()}
+	return nil
+}
+
 // Heartbeat 心跳：更新 LastSeen，非在线状态转在线。
 func (r *Registry) Heartbeat(mac string) error {
 	e := r.Get(mac)

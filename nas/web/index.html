@@ -56,7 +56,10 @@
       <section>
         <div class="toolbar">
           <h2>主机列表</h2>
-          <span id="connState" class="badge">-</span>
+          <div class="toolbar-right">
+            <button id="refreshBtn" class="btn" title="主动探测每台主机的在线状态（关机后用它确认结果）">🔄 刷新探测</button>
+            <span id="connState" class="badge">-</span>
+          </div>
         </div>
         <div id="hosts" class="hosts"></div>
       </section>

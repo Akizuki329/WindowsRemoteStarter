@@ -293,6 +293,7 @@ function renderHosts(hosts) {
       <div class="host-meta"></div>
       <div class="host-actions">
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
+        <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
         <button class="btn btn-danger" data-del="${escapeHtml(h.mac)}">删除</button>
       </div>
       <form class="login-form" data-login="${escapeHtml(h.mac)}">
@@ -325,6 +326,9 @@ function renderHosts(hosts) {
 function bindEvents() {
   hostsEl.querySelectorAll('[data-wake]').forEach(btn => {
     btn.onclick = () => wakeHost(btn.getAttribute('data-wake'), btn);
+  });
+  hostsEl.querySelectorAll('[data-shutdown]').forEach(btn => {
+    btn.onclick = () => shutdownHost(btn.getAttribute('data-shutdown'), btn);
   });
   hostsEl.querySelectorAll('[data-del]').forEach(btn => {
     btn.onclick = () => deleteHost(btn.getAttribute('data-del'), btn);
@@ -416,7 +420,46 @@ async function deleteHost(mac, btn) {
   }
 }
 
+async function shutdownHost(mac, btn) {
+  if (!confirm(`确定关闭主机 ${mac}？\n命令送达后主机将立即关机。`)) return;
+  btn.disabled = true;
+  try {
+    const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/shutdown`, {
+      method: 'POST',
+      body: '{}',
+    });
+    alert(data.msg || '关机命令已送达，点击「刷新探测」确认结果');
+  } catch (e) {
+    alert('关机失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// 主动探测：对每台主机发 ping（有回应=在线/无回应=已关机），更新状态
+async function refreshByProbe() {
+  connState.textContent = '探测中…';
+  connState.className = 'badge';
+  try {
+    const data = await api('/api/v1/hosts');
+    const hosts = data.hosts || [];
+    await Promise.all(hosts.map(h =>
+      api(`/api/v1/hosts/${encodeURIComponent(h.mac)}/refresh`, { method: 'POST', body: '{}' })
+        .catch(() => null), // 单台失败不阻断其余
+    ));
+    await refreshHosts();
+    connState.textContent = `探测完成（${hosts.length} 台）`;
+    connState.className = 'badge ok';
+  } catch (e) {
+    connState.textContent = '探测失败';
+    connState.className = 'badge err';
+  }
+}
+
 // ==================== 登录/登出 ====================
+const refreshBtn = document.getElementById('refreshBtn');
+refreshBtn.onclick = () => refreshByProbe();
+
 loginForm.onsubmit = async ev => {
   ev.preventDefault();
   const user = document.getElementById('loginUser').value.trim();
