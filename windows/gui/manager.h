@@ -20,6 +20,11 @@ std::string ServiceState();
 // Resolve WRSHostService.exe (same dir as this exe, then Program Files\WRS).
 std::wstring ServiceExePath();
 
+// Credential provider (auto-login): copy WRSProvider.dll to Program Files\WRS and
+// regsvr32 it (register) / regsvr32 /u (unregister).
+bool RegisterCredentialProvider(std::string& err);
+bool UnregisterCredentialProvider(std::string& err);
+
 // One-shot enrollment: generate key+CSR, submit, poll for approval, install cert.
 // Returns true once the certificate is installed; err carries the reason otherwise.
 bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::string& err);

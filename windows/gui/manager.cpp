@@ -10,6 +10,7 @@
 #include <objbase.h>
 
 #include <string>
+#include <cwchar>
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -39,6 +40,71 @@ std::wstring ServiceExePath() {
     std::wstring installed = L"C:\\Program Files\\WRS\\" + std::wstring(kServiceName) + L".exe";
     if (GetFileAttributesW(installed.c_str()) != INVALID_FILE_ATTRIBUTES) return installed;
     return {};
+}
+
+namespace {
+
+// Run regsvr32.exe [/u] /s on the given DLL and wait for it.
+bool RunRegsvr32(const std::wstring& dllPath, bool unregister, std::string& err) {
+    std::wstring cmdline = L"regsvr32.exe " + std::wstring(unregister ? L"/u " : L"") +
+                           L"/s \"" + dllPath + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi)) {
+        err = "regsvr32 启动失败（错误 " + std::to_string(GetLastError()) + "）";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (exitCode != 0) {
+        err = "regsvr32 返回错误码 " + std::to_string(exitCode);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::wstring CredentialProviderDllPath() {
+    // 1. same directory as this executable.
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring dir(self);
+    size_t slash = dir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) dir.resize(slash + 1);
+    std::wstring candidate = dir + L"WRSProvider.dll";
+    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+    // 2. installed location.
+    std::wstring installed = L"C:\\Program Files\\WRS\\WRSProvider.dll";
+    if (GetFileAttributesW(installed.c_str()) != INVALID_FILE_ATTRIBUTES) return installed;
+    return {};
+}
+
+bool RegisterCredentialProvider(std::string& err) {
+    std::wstring src = CredentialProviderDllPath();
+    if (src.empty()) { err = "未找到 WRSProvider.dll（请与 GUI 放同一目录）"; return false; }
+
+    CreateDirectoryW(L"C:\\Program Files\\WRS", nullptr);
+    std::wstring dst = L"C:\\Program Files\\WRS\\WRSProvider.dll";
+    if (_wcsicmp(src.c_str(), dst.c_str()) != 0) {
+        if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+            DWORD e = GetLastError();
+            err = "复制 WRSProvider.dll 失败（错误 " + std::to_string(e) + "）";
+            return false;
+        }
+    }
+    return RunRegsvr32(dst, false, err);
+}
+
+bool UnregisterCredentialProvider(std::string& err) {
+    std::wstring dst = L"C:\\Program Files\\WRS\\WRSProvider.dll";
+    if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES) return true; // not installed
+    return RunRegsvr32(dst, true, err);
 }
 
 bool RegisterService(std::string& err) {

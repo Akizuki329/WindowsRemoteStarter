@@ -143,7 +143,12 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (wrs::manager::RegisterService(err)) {
                 AppendLog(hwnd, L"Windows 服务已注册（开机自启，LocalSystem）。");
             } else {
-                AppendLog(hwnd, wrs::Utf8ToWide(err));
+                AppendLog(hwnd, wrs::Utf8ToWide("服务注册失败: " + err));
+            }
+            if (wrs::manager::RegisterCredentialProvider(err)) {
+                AppendLog(hwnd, L"凭据提供程序已注册（自动登录组件）。");
+            } else {
+                AppendLog(hwnd, wrs::Utf8ToWide("凭据提供程序注册失败: " + err));
             }
             RefreshStatus(hwnd, mac);
             break;
@@ -153,7 +158,12 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (wrs::manager::UnregisterService(err)) {
                 AppendLog(hwnd, L"Windows 服务已卸载。");
             } else {
-                AppendLog(hwnd, wrs::Utf8ToWide(err));
+                AppendLog(hwnd, wrs::Utf8ToWide("服务卸载失败: " + err));
+            }
+            if (wrs::manager::UnregisterCredentialProvider(err)) {
+                AppendLog(hwnd, L"凭据提供程序已卸载。");
+            } else {
+                AppendLog(hwnd, wrs::Utf8ToWide("凭据提供程序卸载失败: " + err));
             }
             RefreshStatus(hwnd, mac);
             break;
