@@ -72,7 +72,7 @@ func main() {
 
 	printCertInfo(certPEM)
 	if !*skipVerify {
-		verifyRegister(*nas, *mac, certPEM, keyPEM, caPEM)
+		verifyRegister(deriveHostURL(*nas), *mac, certPEM, keyPEM, caPEM)
 	}
 	log.Println("✅ 密钥申请演示完成")
 }
@@ -184,4 +184,12 @@ func enroll(nas, mac string) (certPEM, keyPEM, caPEM []byte) {
 	}
 	log.Println("✅ 证书审批通过，链校验与 CN 校验均成功")
 	return certPEM, keyPEM, caPEM
+}
+
+// deriveHostURL 从管理端口地址推导主机端口地址（同主机，端口替换为 8444）。
+func deriveHostURL(nas string) string {
+	if i := strings.LastIndex(nas, ":"); i > 5 { // "https://" 之后的冒号
+		return nas[:i] + ":8444"
+	}
+	return nas + ":8444"
 }

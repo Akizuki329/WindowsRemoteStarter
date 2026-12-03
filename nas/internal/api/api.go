@@ -19,6 +19,7 @@ import (
 	"wrs-nas/internal/ca"
 	"wrs-nas/internal/config"
 	"wrs-nas/internal/enrollment"
+	"wrs-nas/internal/le"
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
@@ -49,28 +50,39 @@ type Server struct {
 	caMgr  *ca.Manager
 	enroll *enrollment.Manager
 	pusher *pusher.Client
+	leMgr  *le.Manager
 	webFS  fs.FS
+
+	// selfCert WRS 自签证书（主机端口 mTLS + 管理端口 LE 未启用时的兜底）。
+	selfCert tls.Certificate
 
 	cmdMu  sync.Mutex
 	cmdLog map[string]cmdResult
 }
 
-// New 创建 API 服务实例。webFS 为前端静态资源，可为 nil。
+// New 创建 API 服务实例。webFS 为前端静态资源，可为 nil；leMgr 可为 nil（未启用 LE）。
 func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
-	caMgr *ca.Manager, enrollMgr *enrollment.Manager, pushCli *pusher.Client, webFS fs.FS) *Server {
+	caMgr *ca.Manager, enrollMgr *enrollment.Manager, pushCli *pusher.Client,
+	leMgr *le.Manager, webFS fs.FS) (*Server, error) {
 	if webFS == nil {
 		webFS = emptyFS{}
 	}
-	return &Server{
-		cfg:    cfg,
-		reg:    reg,
-		queue:  queue,
-		caMgr:  caMgr,
-		enroll: enrollMgr,
-		pusher: pushCli,
-		webFS:  webFS,
-		cmdLog: make(map[string]cmdResult),
+	selfCert, err := tls.LoadX509KeyPair(cfg.Server.TLSCert, cfg.Server.TLSKey)
+	if err != nil {
+		return nil, fmt.Errorf("加载 WRS 自签证书失败: %w", err)
 	}
+	return &Server{
+		cfg:      cfg,
+		reg:      reg,
+		queue:    queue,
+		caMgr:    caMgr,
+		enroll:   enrollMgr,
+		pusher:   pushCli,
+		leMgr:    leMgr,
+		webFS:    webFS,
+		selfCert: selfCert,
+		cmdLog:   make(map[string]cmdResult),
+	}, nil
 }
 
 // emptyFS 无前端资源时的兜底。
@@ -78,20 +90,17 @@ type emptyFS struct{}
 
 func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
 
-// Handler 返回完整路由。
-func (s *Server) Handler() http.Handler {
+// FrontHandler 管理端口路由（8443）：前端静态页 + enroll 申请 + 管理接口 + healthz。
+func (s *Server) FrontHandler() http.Handler {
 	mux := http.NewServeMux()
 
 	// 免认证：健康检查；主机证书申请（首次申请时主机尚无证书）
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("POST /api/v1/hosts/enroll", s.handleEnroll)
 
-	// 主机侧接口：mTLS 客户端证书认证（证书 CN = 主机 MAC）
-	mux.HandleFunc("POST /api/v1/hosts/register", s.handleRegister)
-	mux.HandleFunc("POST /api/v1/hosts/{mac}/heartbeat", s.handleHeartbeat)
-
 	// 前端管理接口：Basic Auth
 	mux.Handle("GET /api/v1/hosts", s.basicAuth(http.HandlerFunc(s.handleListHosts)))
+	mux.Handle("DELETE /api/v1/hosts/{mac}", s.basicAuth(http.HandlerFunc(s.handleDeleteHost)))
 	mux.Handle("GET /api/v1/hosts/enrollments", s.basicAuth(http.HandlerFunc(s.handleListEnrollments)))
 	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/approve", s.basicAuth(http.HandlerFunc(s.handleApprove)))
 	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/reject", s.basicAuth(http.HandlerFunc(s.handleReject)))
@@ -105,30 +114,60 @@ func (s *Server) Handler() http.Handler {
 	return s.logRequests(mux)
 }
 
-// Run 启动 HTTPS 服务并在 ctx 取消时优雅关闭。
-// TLS：服务器证书 + 可选客户端证书（前端/申请接口不要求，主机接口在 handler 内强制要求），
-// 客户端证书链验证到本服务持有的私有 CA。
-func (s *Server) Run(ctx context.Context) error {
-	cert, err := tls.LoadX509KeyPair(s.cfg.Server.TLSCert, s.cfg.Server.TLSKey)
-	if err != nil {
-		return fmt.Errorf("加载服务器证书失败: %w", err)
+// HostHandler 主机端口路由（8444）：报备/心跳。TLS 层强制 mTLS（RequireAndVerifyClientCert）。
+func (s *Server) HostHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/hosts/register", s.handleRegister)
+	mux.HandleFunc("POST /api/v1/hosts/{mac}/heartbeat", s.handleHeartbeat)
+	return s.logRequests(mux)
+}
+
+// frontCertificate 管理端口证书选择：LE 启用时用 LE 证书（热重载），否则 WRS 自签。
+func (s *Server) frontCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if s.leMgr != nil && s.leMgr.Enabled() {
+		return s.leMgr.GetCertificate(nil)
 	}
-	srv := &http.Server{
-		Addr:    s.cfg.Server.Listen,
-		Handler: s.Handler(),
+	return &s.selfCert, nil
+}
+
+// Run 启动两个 HTTPS 服务并在 ctx 取消时优雅关闭：
+//   - 管理端口（cfg.Server.Listen，默认 8443）：LE 或自签证书，无客户端证书要求
+//   - 主机端口（cfg.HostListen，默认 8444）：WRS 自签 + TLS 层强制客户端证书（mTLS）
+func (s *Server) Run(ctx context.Context) error {
+	// 主机端口：WRS 自签证书体系，mTLS 在传输层强制（无证书/伪造证书握手即断）
+	hostSrv := &http.Server{
+		Addr:    s.cfg.HostListen,
+		Handler: s.HostHandler(),
 		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			ClientAuth:   tls.VerifyClientCertIfGiven,
+			Certificates: []tls.Certificate{s.selfCert},
+			ClientAuth:   tls.RequireAndVerifyClientCert,
 			ClientCAs:    s.caMgr.Pool(),
 			MinVersion:   tls.VersionTLS12,
 		},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errCh := make(chan error, 1)
+
+	// 管理端口：浏览器访问（LE 证书免告警）与首次申请（TOFU）均无需客户端证书
+	frontSrv := &http.Server{
+		Addr:    s.cfg.Server.Listen,
+		Handler: s.FrontHandler(),
+		TLSConfig: &tls.Config{
+			GetCertificate: s.frontCertificate,
+			MinVersion:     tls.VersionTLS12,
+		},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 2)
 	go func() {
-		log.Printf("HTTPS 服务监听 %s（主机接口要求 mTLS 客户端证书）", s.cfg.Server.Listen)
-		errCh <- srv.ListenAndServeTLS("", "")
+		log.Printf("管理端口监听 %s（前端/管理接口%s）", s.cfg.Server.Listen, s.leNote())
+		errCh <- frontSrv.ListenAndServeTLS("", "")
 	}()
+	go func() {
+		log.Printf("主机端口监听 %s（mTLS 强制客户端证书，WRS 自签）", s.cfg.HostListen)
+		errCh <- hostSrv.ListenAndServeTLS("", "")
+	}()
+
 	select {
 	case err := <-errCh:
 		return err
@@ -136,8 +175,18 @@ func (s *Server) Run(ctx context.Context) error {
 		log.Println("收到退出信号，优雅关闭…")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutCtx)
+		_ = frontSrv.Shutdown(shutCtx)
+		_ = hostSrv.Shutdown(shutCtx)
+		return nil
 	}
+}
+
+// leNote LE 状态描述（日志用）。
+func (s *Server) leNote() string {
+	if s.leMgr != nil && s.leMgr.Enabled() {
+		return "，Let's Encrypt 证书"
+	}
+	return ""
 }
 
 // requireHostCert 校验请求携带主机客户端证书，返回证书 CN（=主机 MAC）。

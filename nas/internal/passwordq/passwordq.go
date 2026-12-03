@@ -45,6 +45,16 @@ func (q *Queue) Set(mac, cmdID, username string, password []byte) *Pending {
 	return p
 }
 
+// Delete 删除并清零指定主机的暂存密码（删除主机时配套调用）。
+func (q *Queue) Delete(mac string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if p, ok := q.m[mac]; ok {
+		secure.WipeBytes(p.Password)
+		delete(q.m, mac)
+	}
+}
+
 // Take 取出并删除。
 func (q *Queue) Take(mac string) *Pending {
 	q.mu.Lock()

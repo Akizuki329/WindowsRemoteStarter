@@ -68,6 +68,17 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleDeleteHost 主动删除主机记录（前端管理操作）。
+func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	if !s.reg.Remove(mac) {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机不存在")
+		return
+	}
+	s.queue.Delete(mac) // 配套清理该主机的暂存密码（清零销毁）
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // handleListHosts 主机列表（动态注册的主机）。
 func (s *Server) handleListHosts(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hosts": s.reg.View()})

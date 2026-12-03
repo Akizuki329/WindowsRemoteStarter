@@ -22,23 +22,30 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
 type config struct {
-	nas     string
-	mac     string
-	listen  string
-	certDir string
+	nas      string // 管理端口（证书申请）
+	register string // 主机端口（报备/心跳，mTLS）
+	mac      string
+	listen   string
+	certDir  string
 }
 
 func main() {
 	cfg := config{}
-	flag.StringVar(&cfg.nas, "nas", "https://127.0.0.1:8443", "NAS 服务地址")
+	flag.StringVar(&cfg.nas, "nas", "https://127.0.0.1:8443", "NAS 管理端口（证书申请）")
+	flag.StringVar(&cfg.register, "register", "", "NAS 主机端口（报备/心跳，默认由 -nas 推导：同主机换 8444 端口）")
 	flag.StringVar(&cfg.mac, "mac", "AA:BB:CC:DD:EE:FF", "主机 MAC（证书 CN）")
 	flag.StringVar(&cfg.listen, "listen", "127.0.0.1:15888", "监听地址（NAS 反向连接目标）")
 	flag.StringVar(&cfg.certDir, "certdir", "./simhost-certs", "证书保存目录")
 	flag.Parse()
+	if cfg.register == "" {
+		cfg.register = deriveHostURL(cfg.nas)
+	}
+	log.Printf("申请地址 %s / 报备地址 %s", cfg.nas, cfg.register)
 
 	host, portStr, err := net.SplitHostPort(cfg.listen)
 	if err != nil {
@@ -103,4 +110,12 @@ func main() {
 	}()
 
 	log.Fatal(srv.Serve(ln))
+}
+
+// deriveHostURL 从管理端口地址推导主机端口地址（同主机，端口替换为 8444）。
+func deriveHostURL(nas string) string {
+	if i := strings.LastIndex(nas, ":"); i > 5 { // "https://" 之后的冒号
+		return nas[:i] + ":8444"
+	}
+	return nas + ":8444"
 }

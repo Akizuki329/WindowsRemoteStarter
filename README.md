@@ -9,7 +9,7 @@
                             └── mTLS 反向下发密码 ──► 服务 ──命名管道──► 凭据提供程序 ──► 自动登录
 ```
 
-- 目标平台：NAS（Docker）+ Windows 11（23H2+）目标主机
+- 目标平台：NAS（Docker）+ Winext_trading_day_rangendows 11（23H2+）目标主机
 - 认证：主机证书审批制 + mTLS 双向认证（私有 CA 签发主机证书，CN=主机 MAC）
 
 ## 组件总览
@@ -24,17 +24,103 @@
 
 ## 快速部署
 
-### 1. 部署 NAS（Docker）
+### 1. 部署 NAS（Docker，宿主机无需安装 Go/OpenSSL）
+
+镜像首次启动时会自动生成私有 CA 与 NAS 服务器证书，并直接根据环境变量生成运行配置——
+不再需要手工复制 `config.yaml`，也不需要运行 `go run scripts/hashpw.go` 生成密码哈希：
 
 ```bash
-# 在仓库根目录
-bash nas/scripts/gen-certs.sh certs nas.local 192.168.1.220    # 生成私有 CA + NAS 证书（第三个参数填 NAS 局域网 IP）
-cp nas/config.example.yaml nas/config.yaml                     # 填证书路径 + 生成管理员密码哈希
-# 管理员密码哈希： go run nas/scripts/hashpw.go admin
+cp .env.example .env          # 填管理员密码与 NAS 局域网 IP（也可以直接改 docker-compose.yml）
 docker compose up -d --build
 ```
 
-浏览器访问 `https://<NAS_IP>:8443`，信任 `certs/ca.crt`（自签证书告警），用配置里的账号登录。
+`docker-compose.yml` 中可直接填写的环境变量：
+
+| 变量 | 说明 |
+|---|---|
+| `WRS_ADMIN_USER` / `WRS_ADMIN_PASSWORD` | 前端登录账号；明文密码在容器启动时用 bcrypt 哈希，不落盘 |
+| `WRS_ADMIN_PASSWORD_HASH` | 可选，直接提供 bcrypt 哈希（与明文密码二选一） |
+| `WRS_GOPROXY` | 构建镜像时拉取 Go 依赖的模块代理；默认 `https://goproxy.cn,direct`（国内源），能直连外网的环境可改为 `https://proxy.golang.org,direct` |
+| `WRS_NAS_IP` / `WRS_NAS_HOST` | NAS 的局域网 IP / 域名，写入证书 SAN（浏览器与 Windows 主机都用它访问） |
+| `WRS_CERT_DIR` | 证书目录（默认 `/certs`，对应 `./certs` 挂载） |
+| `WRS_AUTO_CERTS` | 默认 `true`：证书缺失时自动生成，已有有效证书不覆盖 |
+
+浏览器访问 `https://<NAS_IP>:8443`，信任 `certs/ca.crt`（自签证书告警），用配置的账号登录。
+容器把生成的 CA/证书写到 `./certs`，**请保留该目录**（删除后主机会因 CA 变更需要重新审批）。
+
+### 端口规划（v0.3 起）
+
+| 端口 | 用途 | 证书/认证 |
+|---|---|---|
+| `8443` | 管理端口：前端 + 证书申请 + 管理接口 | 自签（默认）或 **Let's Encrypt**（可选，浏览器免告警）；Basic Auth |
+| `8444` | 主机端口：报备/心跳 | WRS 自签，**TLS 层强制 mTLS**（无证书握手即断） |
+| `9/udp` | WOL 魔术包 | — |
+
+Windows 主机侧需区分两个地址：证书申请走 `8443`，报备/心跳走 `8444`。
+
+### 前端免告警：Let's Encrypt（可选，Docker 内部自动化）
+
+`.env` 中启用（需域名托管在 Cloudflare，并解析到 NAS 内网 IP）：
+
+```bash
+WRS_LE_ENABLE=true
+WRS_LE_DOMAIN=test.mtsum.us
+WRS_LE_EMAIL=你的邮箱
+WRS_CF_API_TOKEN=你的CF_API_Token   # 最小权限：Edit zone DNS
+```
+
+- 容器启动时自动签发；**每天检查一次，剩余 < 5 天自动续签并热重载**（无需重启容器）
+- 之后访问 `https://test.mtsum.us:8443` 浏览器零告警
+- 主机端口 8444 不受影响，仍走 WRS 自签 mTLS
+- 宿主机形态备选：`nas/scripts/le-renew.sh`（acme.sh + cron，详见脚本头注释）
+
+> 已有证书时直接放进 `certs/` 即可（例如 `bash nas/scripts/gen-certs.sh certs nas.local <NAS_IP>`）；
+> 自动生成只重签本私有 CA 管理的证书，非本 CA 签发的外部证书（如 Let's Encrypt）原样保留。
+> 也可以设置 `WRS_AUTO_CERTS=false` 并自行指定 `WRS_TLS_CERT` / `WRS_TLS_KEY` / `WRS_CA_CERT` / `WRS_CA_KEY`。
+
+### 国内网络环境的三个坑（已实测踩过）
+
+**① 拉取基础镜像超时（`golang:1.27-alpine` 等）**
+
+`docker pull` 由 dockerd 进程执行，**不受 `daemon.json` 的 `proxies` 字段影响**（该字段在新版 Docker/BuildKit 中已失效，是死配置）。需要给 dockerd 进程本身配置代理：
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+sudo tee /etc/systemd/system/docker.service.d/http-proxy.conf > /dev/null <<'EOF'
+[Service]
+Environment="HTTP_PROXY=http://127.0.0.1:7897"
+Environment="HTTPS_PROXY=http://127.0.0.1:7897"
+Environment="NO_PROXY=localhost,127.0.0.1"
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart docker
+```
+
+（`7897` 换成你自己的代理端口；没有代理时可改用 registry-mirrors，见 docker-compose.yml 顶部注释。）
+
+**② 构建容器内 `go mod download` 超时**
+
+构建容器（BuildKit）不继承 dockerd 的代理，Go 依赖默认直连被墙的 `proxy.golang.org`。已通过 `.env` 的 `WRS_GOPROXY` 解决（默认走 goproxy.cn，见上表），无需额外操作。
+
+**③ 容器报 `permission denied` 读不了 `certs/` 里的证书**
+
+compose 配了 `cap_drop: [ALL]`，容器内的 root 没有绕过文件权限的能力。如果 `certs/` 是宿主机普通用户预先生成的（属主非 root、私钥 600），容器就读取失败并循环重启（日志：`读取 CA 私钥 ... permission denied`）。
+
+修复：把属主改为 root，或直接删掉 `certs/` 让容器首次启动自建（docker 自动创建的挂载目录属主即 root，无此问题）：
+
+```bash
+sudo chown -R root:root certs
+docker compose restart wrs-nas
+```
+
+**④ 容器 Up 但端口不通（`lsof -i:8443` 无监听、`docker ps` 的 PORTS 列为空）**
+
+容器进程正常但**没接入任何网络**（`docker inspect` 看到 `NetworkSettings.Networks` 为 `{}`）——通常发生在重启 Docker daemon 之后，compose 的自定义网络与旧容器关联断裂。`docker restart` 无效，必须重建：
+
+```bash
+docker compose down && docker compose up -d
+```
+
+（`./certs` 是 bind 挂载，down/up 不影响证书；`down` 不带 `-v` 也不会删任何数据卷。）
 
 ### 2. 部署 Windows 目标主机
 
@@ -80,7 +166,8 @@ cmake --build build/out --config Release
 ├── windows/        # Windows 目标主机：服务 + GUI + 凭据提供程序
 ├── docs/           # 设计文档 + 接口文档
 ├── docker-compose.yml
-└── certs/          # 私有 CA 与 NAS 证书（gen-certs.sh 生成，不提交）
+├── .env.example    # Docker 部署环境变量模板（管理员密码 / NAS IP）
+└── certs/          # 私有 CA 与 NAS 证书（容器自动生成或 gen-certs.sh 生成，不提交）
 ```
 
 ## 版本

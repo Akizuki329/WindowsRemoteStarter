@@ -180,7 +180,7 @@ func register(client *http.Client, cfg config, host string, port int) error {
 		},
 		"network": map[string]any{"ips": []string{host}, "listen_port": port},
 	})
-	resp, err := client.Post(cfg.nas+"/api/v1/hosts/register",
+	resp, err := client.Post(cfg.register+"/api/v1/hosts/register",
 		"application/json", strings.NewReader(string(body)))
 	if err != nil {
 		return err
@@ -193,7 +193,7 @@ func register(client *http.Client, cfg config, host string, port int) error {
 }
 
 func heartbeat(client *http.Client, cfg config) error {
-	resp, err := client.Post(cfg.nas+"/api/v1/hosts/"+cfg.mac+"/heartbeat",
+	resp, err := client.Post(cfg.register+"/api/v1/hosts/"+cfg.mac+"/heartbeat",
 		"application/json", strings.NewReader(`{"protocol":1}`))
 	if err != nil {
 		return err
