@@ -66,6 +66,20 @@
     </section>
   </main>
 
+  <!-- 通用确认模态框（替代原生 confirm） -->
+  <div id="modalOverlay" class="modal-overlay" hidden>
+    <div class="modal-card">
+      <h3 id="modalTitle">确认操作</h3>
+      <div id="modalBody"></div>
+      <div class="modal-actions">
+        <button id="modalCancel" class="btn">取消</button>
+        <button id="modalConfirm" class="btn btn-danger">确认</button>
+      </div>
+    </div>
+  </div>
+  <!-- Toast 通知容器（替代原生 alert） -->
+  <div id="toastBox" class="toast-box"></div>
+
   <script src="app.js"></script>
 </body>
 </html>
