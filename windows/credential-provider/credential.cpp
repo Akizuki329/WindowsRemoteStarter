@@ -49,7 +49,10 @@ HRESULT CCredential::UnAdvise() {
     return S_OK;
 }
 
-HRESULT CCredential::SetSelected(BOOL*) { return S_OK; }
+HRESULT CCredential::SetSelected(BOOL* pbAutoLogon) {
+    if (pbAutoLogon) *pbAutoLogon = TRUE;   // auto-submit this credential
+    return S_OK;
+}
 HRESULT CCredential::SetDeselected() { return S_OK; }
 
 HRESULT CCredential::GetFieldState(DWORD, CREDENTIAL_PROVIDER_FIELD_STATE* pcpfs,
@@ -92,10 +95,16 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
         return S_OK;
     }
 
-    // Pack username+password into a protected credential buffer.
+    // Normalize to a down-level logon name: a bare local username -> ".\user"
+    // (CredPackAuthenticationBuffer expects domain\user or UPN).
+    std::wstring logonUser = user;
+    if (logonUser.find(L'\\') == std::wstring::npos && logonUser.find(L'@') == std::wstring::npos)
+        logonUser = L".\\" + logonUser;
+
+    // Pack username+password into a protected credential buffer (KERB blob).
     DWORD size = 0;
     if (!CredPackAuthenticationBufferW(CRED_PACK_PROTECTED_CREDENTIALS,
-                                       const_cast<LPWSTR>(user.c_str()),
+                                       const_cast<LPWSTR>(logonUser.c_str()),
                                        const_cast<LPWSTR>(pass.c_str()),
                                        nullptr, &size) || size == 0) {
         *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
@@ -105,7 +114,7 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
     BYTE* packed = static_cast<BYTE*>(CoTaskMemAlloc(size));
     if (!packed) return E_OUTOFMEMORY;
     if (!CredPackAuthenticationBufferW(CRED_PACK_PROTECTED_CREDENTIALS,
-                                       const_cast<LPWSTR>(user.c_str()),
+                                       const_cast<LPWSTR>(logonUser.c_str()),
                                        const_cast<LPWSTR>(pass.c_str()),
                                        packed, &size)) {
         CoTaskMemFree(packed);
@@ -113,33 +122,11 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
         return S_OK;
     }
 
-    CREDENTIALW cred{};
-    cred.Type = CRED_TYPE_DOMAIN_PASSWORD;
-    cred.CredentialBlobSize = size;
-    cred.CredentialBlob = packed;
-    cred.UserName = const_cast<LPWSTR>(user.c_str());
-
-    LPWSTR marshaled = nullptr;
-    BOOL ok = CredMarshalCredential(CertCredential, &cred, &marshaled);
-    SecureZeroMemory(packed, size);
-    CoTaskMemFree(packed);
-    if (!ok || !marshaled) {
-        *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
-        return S_OK;
-    }
-
-    // Copy the marshaled (wide) credential into a CoTaskMem buffer that Winlogon
-    // will free; CredMarshalCredential's buffer is LocalAlloc'ed.
-    DWORD cb = (DWORD)(wcslen(marshaled) + 1) * sizeof(wchar_t);
-    BYTE* rgb = static_cast<BYTE*>(CoTaskMemAlloc(cb));
-    if (!rgb) { LocalFree(marshaled); return E_OUTOFMEMORY; }
-    memcpy(rgb, marshaled, cb);
-    LocalFree(marshaled);
-
+    // Return the packed KERB blob directly (Winlogon frees rgbSerialization).
     pcpcs->ulAuthenticationPackage = 0;
     pcpcs->clsidCredentialProvider = CLSID_WRSProvider;
-    pcpcs->cbSerialization = cb;
-    pcpcs->rgbSerialization = rgb;
+    pcpcs->cbSerialization = size;
+    pcpcs->rgbSerialization = packed;
 
     // One-shot: consume the password so a failed attempt cannot loop forever.
     wrs::cp::State().Clear();
