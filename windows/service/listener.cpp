@@ -168,12 +168,15 @@ bool TlsHandshake(TlsSession& t, PCCERT_CONTEXT hostCert, PCCERT_CONTEXT& remote
                     ASC_REQ_STREAM | ASC_REQ_REPLAY_DETECT | ASC_REQ_SEQUENCE_DETECT;
 
         SecBufferDesc inDesc{};
-        SecBuffer inSec{};
+        SecBuffer inSec[2]{};
         if (!inbuf.empty()) {
-            inSec.pvBuffer = inbuf.data();
-            inSec.cbBuffer = (DWORD)inbuf.size();
-            inSec.BufferType = SECBUFFER_TOKEN;
-            inDesc.ulVersion = SECBUFFER_VERSION; inDesc.cBuffers = 1; inDesc.pBuffers = &inSec;
+            inSec[0].pvBuffer = inbuf.data();
+            inSec[0].cbBuffer = (DWORD)inbuf.size();
+            inSec[0].BufferType = SECBUFFER_TOKEN;
+            inSec[1].pvBuffer = nullptr;
+            inSec[1].cbBuffer = 0;
+            inSec[1].BufferType = SECBUFFER_EMPTY;
+            inDesc.ulVersion = SECBUFFER_VERSION; inDesc.cBuffers = 2; inDesc.pBuffers = inSec;
         }
 
         SecBufferDesc outDesc{};
