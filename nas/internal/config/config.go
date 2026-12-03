@@ -34,6 +34,8 @@ type Config struct {
 		TLSCert string `yaml:"tls_cert"` // 服务器证书（WRS 自签，供主机端口使用；管理端口在 LE 启用时被覆盖）
 		TLSKey  string `yaml:"tls_key"`  // 服务器私钥
 	} `yaml:"server"`
+	// StateFile 主机列表持久化文件（记忆报备过的主机与其可达 IP；为空则不持久化）。
+	StateFile string `yaml:"state_file,omitempty"`
 	// HostListen 主机接口监听地址（报备/心跳，mTLS 强制，默认 :8444）。
 	// 与管理端口分离：管理端口可换 Let's Encrypt 证书（浏览器免告警），
 	// 主机端口保持 WRS 自签证书体系（主机信任锚不变）。
@@ -115,6 +117,7 @@ func (c *Config) loadFile(path string) error {
 func (c *Config) applyEnv() error {
 	setString(&c.Server.Listen, "WRS_LISTEN")
 	setString(&c.HostListen, "WRS_HOST_LISTEN")
+	setString(&c.StateFile, "WRS_STATE_FILE")
 	setString(&c.CertDir, "WRS_CERT_DIR")
 	setString(&c.Server.TLSCert, "WRS_TLS_CERT")
 	setString(&c.Server.TLSKey, "WRS_TLS_KEY")

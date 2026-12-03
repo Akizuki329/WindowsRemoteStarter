@@ -40,24 +40,11 @@
         <div id="enrollments"></div>
       </section>
 
-      <!-- 手动亮机（主机未开机/未注册过时使用） -->
-      <section class="card">
-        <div class="toolbar">
-          <h2>⚡ 亮机</h2>
-        </div>
-        <form id="wakeForm" class="wake-form">
-          <input id="wakeMac" placeholder="目标主机 MAC 地址（如 AA:BB:CC:DD:EE:FF）" required>
-          <button class="btn btn-primary" type="submit">发送亮机命令</button>
-          <span id="wakeResult" class="pw-result"></span>
-        </form>
-      </section>
-
       <!-- 主机列表 -->
       <section>
         <div class="toolbar">
           <h2>主机列表</h2>
           <div class="toolbar-right">
-            <button id="refreshBtn" class="btn" title="主动探测每台主机的在线状态（关机后用它确认结果）">🔄 刷新探测</button>
             <span id="connState" class="badge">-</span>
           </div>
         </div>

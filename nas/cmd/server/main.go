@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"log"
 	"os"
@@ -84,6 +85,16 @@ func main() {
 	}
 
 	reg := registry.New()
+	// 主机列表持久化：恢复记忆（重启后离线主机仍显示在列表，亮机无需手动输 MAC）
+	if cfg.StateFile != "" {
+		if raw, err := os.ReadFile(cfg.StateFile); err == nil {
+			var list []registry.PersistedEntry
+			if err := json.Unmarshal(raw, &list); err == nil {
+				reg.Restore(list)
+				log.Printf("已从 %s 恢复 %d 台主机记录", cfg.StateFile, len(list))
+			}
+		}
+	}
 	queue := passwordq.New(time.Duration(cfg.PasswordTTLS) * time.Second)
 	enrollMgr := enrollment.New()
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
@@ -119,6 +130,12 @@ func main() {
 				}
 				enrollMgr.Sweep(time.Hour, now)
 				srv.PruneCmdLog(time.Hour)
+				// 周期持久化主机列表（含记忆的可达 IP）
+				if cfg.StateFile != "" {
+					if data, err := json.Marshal(reg.Snapshot()); err == nil {
+						_ = os.WriteFile(cfg.StateFile, data, 0o600)
+					}
+				}
 			}
 		}
 	}()
