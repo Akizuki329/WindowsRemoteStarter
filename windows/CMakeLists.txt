@@ -24,11 +24,13 @@ target_include_directories(wrs_common PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/shared
 )
 
-# OpenSSL (libcrypto) for CSR/certificate generation.
+# OpenSSL (libcrypto + libssl) for CSR/certificate generation and the mTLS listener.
 set(OPENSSL_ROOT "C:/Program Files/OpenSSL-Win64")
 if(EXISTS "${OPENSSL_ROOT}/include/openssl/evp.h")
   target_include_directories(wrs_common PUBLIC ${OPENSSL_ROOT}/include)
-  target_link_libraries(wrs_common PUBLIC ${OPENSSL_ROOT}/lib/VC/x64/MD/libcrypto.lib)
+  target_link_libraries(wrs_common PUBLIC
+    ${OPENSSL_ROOT}/lib/VC/x64/MD/libcrypto.lib
+    ${OPENSSL_ROOT}/lib/VC/x64/MD/libssl.lib)
 endif()
 
 target_link_libraries(wrs_common PUBLIC
@@ -57,6 +59,13 @@ target_link_libraries(enroll_demo PRIVATE wrs_common)
 add_executable(tls_demo tools/tls_demo.cpp)
 target_link_libraries(tls_demo PRIVATE ws2_32 crypt32 secur32)
 
+# Standalone OpenSSL server handshake demo.
+add_executable(tls_demo_ssl tools/tls_demo_ssl.cpp)
+target_include_directories(tls_demo_ssl PRIVATE ${OPENSSL_ROOT}/include)
+target_link_libraries(tls_demo_ssl PRIVATE ws2_32
+  ${OPENSSL_ROOT}/lib/VC/x64/MD/libssl.lib
+  ${OPENSSL_ROOT}/lib/VC/x64/MD/libcrypto.lib)
+
 # Credential provider (auto-login) COM DLL. Deliberately minimal: no OpenSSL/common
 # dependencies, since it is loaded by LogonUI.exe.
 add_library(WRSProvider SHARED
@@ -79,6 +88,9 @@ foreach(tgt WRSHostService WRSHostManager enroll_demo)
   add_custom_command(TARGET ${tgt} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${OPENSSL_ROOT}/bin/libcrypto-3-x64.dll"
+      "$<TARGET_FILE_DIR:${tgt}>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${OPENSSL_ROOT}/bin/libssl-3-x64.dll"
       "$<TARGET_FILE_DIR:${tgt}>"
   )
 endforeach()

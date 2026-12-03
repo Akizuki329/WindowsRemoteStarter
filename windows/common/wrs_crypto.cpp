@@ -55,6 +55,38 @@ std::string OsslErr() {
     return buf;
 }
 
+// Write a text file (UTF-8 bytes) to %ProgramData%\WRS\<name>.
+bool WriteDataFile(const std::wstring& name, const std::string& content, std::string& err) {
+    std::wstring path = GetDataDirectory() + L"\\" + name;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        err = "写入 " + WideToUtf8(name) + " 失败 (" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    DWORD written = 0;
+    WriteFile(h, content.data(), (DWORD)content.size(), &written, nullptr);
+    CloseHandle(h);
+    return true;
+}
+
+// Save host cert/key + CA as PEM files for the OpenSSL-based reverse listener.
+bool SavePemFiles(const std::string& certPem, EVP_PKEY* pkey, const std::string& caPem, std::string& err) {
+    if (!WriteDataFile(L"host-cert.pem", certPem, err)) return false;
+
+    BioPtr bio(BIO_new(BIO_s_mem()));
+    if (!bio || PEM_write_bio_PrivateKey(bio.get(), pkey, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
+        err = "私钥编码失败";
+        return false;
+    }
+    char* data = nullptr;
+    long len = BIO_get_mem_data(bio.get(), &data);
+    if (!WriteDataFile(L"host-key.pem", std::string(data, len), err)) return false;
+
+    if (!caPem.empty() && !WriteDataFile(L"ca.pem", caPem, err)) return false;
+    return true;
+}
+
 // Generate an ECDSA P-256 key pair.
 EVP_PKEY* GenerateEcKey() {
     EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
@@ -304,6 +336,10 @@ bool EnrollAndInstall(const std::string& mac,
     if (!caPem.empty() && !InstallCaToRoot(caPem, err))
         Log(LogLevel::Warn, "CA 安装到受信任根失败: %s", err.c_str());
     if (!ImportCertWithKey(certPem, pkey.get(), err)) return false;
+
+    // 6. Persist cert/key/CA as PEM for the OpenSSL reverse listener.
+    if (!SavePemFiles(certPem, pkey.get(), caPem, err))
+        Log(LogLevel::Warn, "保存 PEM 文件失败: %s", err.c_str());
 
     return true;
 }

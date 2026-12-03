@@ -1,6 +1,6 @@
-// WRS — reverse-delivery mTLS HTTPS listener (Schannel).
+// WRS — reverse-delivery mTLS HTTPS listener (OpenSSL).
 // Accepts NAS connections on <listen_port>, requires a client certificate signed
-// by our private CA, and routes POST /api/v1/password into the receiver.
+// by our private CA, and routes POST /api/v1/{password,shutdown,ping} into the receiver.
 #pragma once
 
 #include <windows.h>
