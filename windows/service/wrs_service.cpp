@@ -111,7 +111,7 @@ void RunServiceWorker(HANDLE stopEvent) {
             std::string err;
             int hbOut = 0;
             bool certError = false;
-            if (http::RegisterHost(cfg.nas_url, mac, thumbprint, BuildRegisterBody(cfg, mac),
+            if (http::RegisterHost(cfg.HostUrl(), mac, thumbprint, BuildRegisterBody(cfg, mac),
                                    hbOut, err, &certError)) {
                 if (hbOut > 0) hbInterval = hbOut;
                 Log(LogLevel::Info, "报备成功 (heartbeat=%ds)，启动监听", hbInterval);
@@ -136,7 +136,7 @@ void RunServiceWorker(HANDLE stopEvent) {
             if (now - lastHb >= (ULONGLONG)hbInterval * 1000) {
                 lastHb = now;
                 std::string err;
-                if (http::Heartbeat(cfg.nas_url, mac, thumbprint, err)) {
+                if (http::Heartbeat(cfg.HostUrl(), mac, thumbprint, err)) {
                     if (hbFails) Log(LogLevel::Info, "心跳恢复");
                     hbFails = 0;
                 } else {

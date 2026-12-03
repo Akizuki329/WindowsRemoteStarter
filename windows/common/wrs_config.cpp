@@ -40,6 +40,7 @@ Config Config::FromJson(const std::string& text, bool* ok) {
         return c;
     }
     if (auto* p = v.find("nas_url"); p && p->isString()) c.nas_url = p->asString();
+    if (auto* p = v.find("nas_host_port"); p && p->isNumber()) c.nas_host_port = (int)p->asInt();
     if (auto* p = v.find("listen_port"); p && p->isNumber()) c.listen_port = (int)p->asInt();
     if (auto* p = v.find("register_retry_s"); p && p->isNumber()) c.register_retry_s = (int)p->asInt();
     if (auto* p = v.find("enroll_retry_s"); p && p->isNumber()) c.enroll_retry_s = (int)p->asInt();
@@ -49,9 +50,29 @@ Config Config::FromJson(const std::string& text, bool* ok) {
     return c;
 }
 
+std::string Config::HostUrl() const {
+    // Derive "https://<host>:<nas_host_port>" from nas_url, replacing/inserting the port.
+    std::string u = Trim(nas_url);
+    size_t scheme = u.find("://");
+    if (scheme == std::string::npos) return u;
+    size_t hostStart = scheme + 3;
+    size_t slash = u.find('/', hostStart);
+    size_t hostEnd = (slash == std::string::npos) ? u.size() : slash;
+    // Strip an existing ":port" from the authority part.
+    size_t portColon = u.rfind(':', hostEnd);
+    if (portColon != std::string::npos && portColon > hostStart) {
+        // there is a port (no ']' for IPv6 handling here; assume host:port form)
+        u = u.substr(0, portColon);
+    }
+    u += ":" + std::to_string(nas_host_port);
+    if (slash != std::string::npos) u += nas_url.substr(slash);
+    return u;
+}
+
 std::string Config::ToJson() const {
     json::Value o = json::Value::MakeObject();
     o.set("nas_url", json::Value::StrVal(nas_url));
+    o.set("nas_host_port", json::Value::IntVal(nas_host_port));
     o.set("listen_port", json::Value::IntVal(listen_port));
     o.set("register_retry_s", json::Value::IntVal(register_retry_s));
     o.set("enroll_retry_s", json::Value::IntVal(enroll_retry_s));

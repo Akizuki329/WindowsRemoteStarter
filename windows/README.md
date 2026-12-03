@@ -102,6 +102,7 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 ```json
 {
   "nas_url": "https://nas.local:8443",
+  "nas_host_port": 8444,
   "listen_port": 15888,
   "register_retry_s": 3,
   "enroll_retry_s": 3,
@@ -110,7 +111,7 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 }
 ```
 
-无任何密钥/令牌配置：主机身份完全由证书承载。
+> `nas_url`（管理端口，默认 8443）用于证书申请；`nas_host_port`（主机 mTLS 端口，默认 8444）用于报备/心跳——对应 NAS 双端口架构。无任何密钥/令牌配置：主机身份完全由证书承载。
 
 ## 服务状态机
 

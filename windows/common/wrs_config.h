@@ -6,12 +6,17 @@
 namespace wrs {
 
 struct Config {
-    std::string nas_url = "https://nas.local:8443";
-    int         listen_port = 15888;
+    std::string nas_url = "https://nas.local:8443";  // management port (frontend/enroll)
+    int         nas_host_port = 8444;                // NAS host mTLS port (register/heartbeat)
+    int         listen_port = 15888;                 // host reverse-delivery listener
     int         register_retry_s = 3;
     int         enroll_retry_s = 3;
     int         heartbeat_interval_s = 60;
     int         password_ttl_s = 120;
+
+    // Base URL for the NAS host (mTLS) interface: same scheme+host as nas_url,
+    // but with nas_host_port. e.g. "https://nas.local:8443" -> "https://nas.local:8444".
+    std::string HostUrl() const;
 
     bool Load();                 // reads GetConfigPath(); on failure keeps defaults
     bool Save() const;           // writes GetConfigPath()

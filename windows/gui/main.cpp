@@ -81,6 +81,8 @@ void SaveConfigFromDlg(HWND hwnd) {
     wrs::Config cfg;
     cfg.Load();
     cfg.nas_url = wrs::WideToUtf8(DlgText(hwnd, IDC_NAS_URL));
+    int hostPort = _wtoi(DlgText(hwnd, IDC_NAS_HOST_PORT).c_str());
+    if (hostPort > 0) cfg.nas_host_port = hostPort;
     int port = _wtoi(DlgText(hwnd, IDC_LISTEN_PORT).c_str());
     if (port > 0) cfg.listen_port = port;
     cfg.Save();
@@ -114,6 +116,7 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         wrs::Config cfg;
         cfg.Load();
         SetDlgItemTextW(hwnd, IDC_NAS_URL, wrs::Utf8ToWide(cfg.nas_url).c_str());
+        SetDlgItemTextW(hwnd, IDC_NAS_HOST_PORT, std::to_wstring(cfg.nas_host_port).c_str());
         SetDlgItemTextW(hwnd, IDC_LISTEN_PORT, std::to_wstring(cfg.listen_port).c_str());
 
         RefreshStatus(hwnd, mac);
