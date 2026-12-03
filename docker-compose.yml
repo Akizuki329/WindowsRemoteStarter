@@ -10,6 +10,9 @@ services:
   wrs-nas:
     build:
       context: ./nas
+      args:
+        # 构建镜像时拉取 Go 依赖的模块代理（见 .env 的 WRS_GOPROXY；默认国内源）
+        GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
     image: wrs-nas:1.0
     container_name: wrs-nas
     restart: unless-stopped

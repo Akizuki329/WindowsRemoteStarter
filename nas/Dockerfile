@@ -1,5 +1,8 @@
 # WRS NAS 服务镜像（多阶段构建，最终 scratch 单二进制）
 FROM golang:1.27-alpine AS build
+# Go 模块代理：默认国内源；部署环境能直连外网时经 compose build args 覆盖为官方源
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
