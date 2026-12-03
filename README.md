@@ -9,7 +9,7 @@
                             └── mTLS 反向下发密码 ──► 服务 ──命名管道──► 凭据提供程序 ──► 自动登录
 ```
 
-- 目标平台：NAS（Docker）+ Windows 11（23H2+）目标主机
+- 目标平台：NAS（Docker）+ Winext_trading_day_rangendows 11（23H2+）目标主机
 - 认证：主机证书审批制 + mTLS 双向认证（私有 CA 签发主机证书，CN=主机 MAC）
 
 ## 组件总览
