@@ -299,13 +299,15 @@ bool EnrollAndInstall(const std::string& mac,
                       std::string& err) {
     // 1. Generate ECDSA P-256 key pair.
     auto keyPath = GetDataDirectory() + L"\\host-key.pem";
-    FILE* existing = _wfopen(keyPath.c_str(), L"rb");
-    bool haveKeyFile = existing != nullptr;
+    bool haveKeyFile = GetFileAttributesW(keyPath.c_str()) != INVALID_FILE_ATTRIBUTES;
     EVP_PKEY* rawKey = nullptr;
-    if (existing) {
-        rawKey = PEM_read_PrivateKey(existing, nullptr, nullptr, nullptr);
-        fclose(existing);
-    } else if (GetFileAttributesW(keyPath.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) {
+    if (haveKeyFile) {
+        // Keep file I/O inside the OpenSSL DLL rather than passing it a CRT FILE*.
+        BioPtr existing(BIO_new_file(WideToUtf8(keyPath).c_str(), "rb"));
+        auto noPassword = [](char*, int, int, void*) -> int { return -1; };
+        if (existing) rawKey = PEM_read_bio_PrivateKey(existing.get(), nullptr, noPassword, nullptr);
+        if (!rawKey) { err = "读取已有主机私钥失败: " + OsslErr(); return false; }
+    } else if (GetLastError() == ERROR_FILE_NOT_FOUND) {
         rawKey = GenerateEcKey();
     }
     bool migrateKey = haveKeyFile && GetFileAttributesW((GetDataDirectory() + L"\\nas-control.sha256").c_str()) ==
@@ -376,10 +378,9 @@ bool HasListenerCertificate(const std::string& mac) {
         if (GetFileAttributesW((dir + L"\\" + name).c_str()) == INVALID_FILE_ATTRIBUTES)
             return false;
     }
-    FILE* file = _wfopen((dir + L"\\host-cert.pem").c_str(), L"rb");
+    BioPtr file(BIO_new_file(WideToUtf8(dir + L"\\host-cert.pem").c_str(), "rb"));
     if (!file) return false;
-    OsslPtr<X509, X509_free> cert(PEM_read_X509(file, nullptr, nullptr, nullptr));
-    fclose(file);
+    X509Ptr cert(PEM_read_bio_X509(file.get(), nullptr, nullptr, nullptr));
     if (!cert) return false;
     char cn[18]{};
     if (X509_NAME_get_text_by_NID(X509_get_subject_name(cert.get()), NID_commonName,
