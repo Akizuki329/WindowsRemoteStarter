@@ -21,19 +21,21 @@ std::string Base64Encode(const void* data, size_t len);
 std::string Base64Encode(std::string_view data);
 bool Base64Decode(std::string_view b64, std::vector<uint8_t>& out);
 
-// ---- MAC address ----
-// Returns the first physical (Ethernet/Wi-Fi) adapter's MAC as
-// "AA:BB:CC:DD:EE:FF" (upper-case). Empty on failure.
-std::string GetPrimaryMacAddress();
-
-// All unicast IPv4 addresses of up adapters (loopback excluded).
-std::vector<std::string> GetLocalIPv4s();
+// ---- network adapters ----
+struct NetworkAdapter {
+    std::wstring name;
+    std::string mac;
+};
+std::vector<NetworkAdapter> GetPhysicalAdapters();
+std::vector<std::string> GetLocalIPv4s(const std::string& mac);
 
 // ---- host info ----
 std::string GetHostname();
 std::string GetOsDescription();      // e.g. "Windows 11 Pro 23H2"
 std::string GetCpuDescription();
 unsigned   GetMemoryGb();
+
+bool WriteProtectedFile(const std::wstring& path, const std::string& text, bool replace = true);
 
 // ---- paths ----
 // %ProgramData%\WRS\... (falls back to LocalAppData if ProgramData unwritable).

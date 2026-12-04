@@ -4,12 +4,13 @@
 #include "wrs_util.h"
 
 #include <windows.h>
+#include <sddl.h>
 #include <cstdio>
 
 namespace wrs {
 
 static std::string ReadAllText(const std::wstring& path) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return {};
     std::string out;
@@ -20,17 +21,6 @@ static std::string ReadAllText(const std::wstring& path) {
     return out;
 }
 
-static bool WriteAllText(const std::wstring& path, const std::string& text) {
-    GetDataDirectory(); // ensure directory
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    bool ok = WriteFile(h, text.data(), (DWORD)text.size(), &written, nullptr) != FALSE;
-    CloseHandle(h);
-    return ok;
-}
-
 Config Config::FromJson(const std::string& text, bool* ok) {
     Config c;
     json::Value v;
@@ -39,6 +29,7 @@ Config Config::FromJson(const std::string& text, bool* ok) {
         if (ok) *ok = false;
         return c;
     }
+    if (auto* p = v.find("adapter_mac"); p && p->isString()) c.adapter_mac = p->asString();
     if (auto* p = v.find("nas_url"); p && p->isString()) c.nas_url = p->asString();
     if (auto* p = v.find("nas_host_port"); p && p->isNumber()) c.nas_host_port = (int)p->asInt();
     if (auto* p = v.find("listen_port"); p && p->isNumber()) c.listen_port = (int)p->asInt();
@@ -71,6 +62,7 @@ std::string Config::HostUrl() const {
 
 std::string Config::ToJson() const {
     json::Value o = json::Value::MakeObject();
+    o.set("adapter_mac", json::Value::StrVal(adapter_mac));
     o.set("nas_url", json::Value::StrVal(nas_url));
     o.set("nas_host_port", json::Value::IntVal(nas_host_port));
     o.set("listen_port", json::Value::IntVal(listen_port));
@@ -91,7 +83,7 @@ bool Config::Load() {
 }
 
 bool Config::Save() const {
-    return WriteAllText(GetConfigPath(), ToJson());
+    return WriteProtectedFile(GetConfigPath(), ToJson());
 }
 
 } // namespace wrs

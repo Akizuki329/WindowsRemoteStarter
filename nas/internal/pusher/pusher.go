@@ -4,13 +4,17 @@ package pusher
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
+
+	"wrs-nas/internal/ca"
 )
 
 // ACK 状态码。
@@ -57,8 +61,26 @@ func New(caPool *x509.CertPool, clientCert tls.Certificate) *Client {
 	}
 }
 
+// ForHost identifies the reverse listener by its enrolled key, independent of DHCP.
+func (c *Client) ForHost(mac, key string) *Client {
+	transport := c.httpClient.Transport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	cfg := transport.TLSClientConfig
+	cfg.ServerName = ca.HostDNSName(mac)
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		leaf := cs.PeerCertificates[0]
+		sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+		if hex.EncodeToString(sum[:]) != key {
+			return fmt.Errorf("目标主机公钥不匹配")
+		}
+		return nil
+	}
+	return &Client{httpClient: &http.Client{Transport: transport, Timeout: c.httpClient.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
 // SendPassword 向主机 HTTPS 监听端口下发密码并解析回执。
-// addr 形如 "192.168.1.50:15888"；主机服务器证书 SAN 需包含该 IP。
+// addr 形如 "192.168.1.50:15888"。
 func (c *Client) SendPassword(addr string, msg PasswordMessage) (int, error) {
 	body, err := json.Marshal(msg)
 	if err != nil {
@@ -147,17 +169,29 @@ func (c *Client) SendStop(addr string, msg StopMessage) (int, error) {
 	return ack.Status, nil
 }
 
-// Ping 主动探测主机是否在线（主机回应即在线；无回应/连接失败即离线）。
+// Ping checks whether a host's reverse listener responds.
 func (c *Client) Ping(addr string) error {
+	_, err := c.Probe(addr)
+	return err
+}
+
+// Probe also returns the Windows session state reported by newer hosts.
+func (c *Client) Probe(addr string) (string, error) {
 	resp, err := c.post(addr, "/api/v1/ping", []byte(`{"ts":0}`))
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("主机返回 HTTP %d", resp.StatusCode)
+	var result struct {
+		LoginState string `json:"login_state"`
 	}
-	return nil
+	if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&result) == nil {
+		switch result.LoginState {
+		case "logged_out", "logging_in", "logged_in":
+			return result.LoginState, nil
+		}
+	}
+	return "unknown", nil
 }
 
 // post mTLS POST 通用封装。

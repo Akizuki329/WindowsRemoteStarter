@@ -16,10 +16,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"wrs-nas/internal/enrollment"
 )
 
-// loadOrEnroll 加载本地证书；不存在则发起申请流程（长轮询等待审批）。
+// loadOrEnroll 加载本地证书；不存在则发起申请。
 func loadOrEnroll(cfg config) (tls.Certificate, *x509.CertPool) {
 	certPath := filepath.Join(cfg.certDir, cfg.mac+".crt")
 	keyPath := filepath.Join(cfg.certDir, cfg.mac+".key")
@@ -34,7 +35,7 @@ func loadOrEnroll(cfg config) (tls.Certificate, *x509.CertPool) {
 		return cert, loadCAPool(caPath)
 	}
 
-	log.Printf("未找到证书，发起证书申请（等待管理员在前端批准）…")
+	log.Printf("未找到证书，发起证书申请…")
 
 	// 生成密钥对 + CSR（CN=MAC，IP SAN=监听 IP）
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -52,52 +53,10 @@ func loadOrEnroll(cfg config) (tls.Certificate, *x509.CertPool) {
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
 
-	// 首次申请：NAS 证书尚未被本机信任（TOFU），跳过验证
-	enrollClient := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 首次申请 TOFU
-		},
-		Timeout: 120 * time.Second,
-	}
-
-	var certPEM, caPEM []byte
-	for {
-		body, _ := json.Marshal(map[string]any{
-			"protocol": 1,
-			"mac":      cfg.mac,
-			"hostname": "SIM-PC",
-			"csr_pem":  string(csrPEM),
-			"ips":      []string{host},
-		})
-		resp, err := enrollClient.Post(cfg.nas+"/api/v1/hosts/enroll",
-			"application/json", strings.NewReader(string(body)))
-		if err != nil {
-			log.Printf("申请发送失败（3s 后重试）: %v", err)
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		var out struct {
-			OK      bool   `json:"ok"`
-			State   string `json:"state"`
-			CertPEM string `json:"cert_pem"`
-			CAPEM   string `json:"ca_pem"`
-			Msg     string `json:"msg"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		resp.Body.Close()
-		switch {
-		case resp.StatusCode == http.StatusOK && out.OK && out.CertPEM != "":
-			certPEM, caPEM = []byte(out.CertPEM), []byte(out.CAPEM)
-		case resp.StatusCode == http.StatusAccepted:
-			log.Printf("申请待审批（%s），3s 后重试…", out.Msg)
-			time.Sleep(3 * time.Second)
-			continue
-		default:
-			log.Printf("申请被拒或失败（3s 后重试）: %s", out.Msg)
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		break
+	certPEM, caPEM, err := enrollment.Request(cfg.nas,
+		cfg.mac, "SIM-PC", string(csrPEM), host)
+	if err != nil {
+		log.Fatalf("证书申请失败: %v", err)
 	}
 
 	// 校验证书由下发 CA 签发且 CN 正确，然后保存
@@ -122,7 +81,7 @@ func loadOrEnroll(cfg config) (tls.Certificate, *x509.CertPool) {
 	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("证书申请获批并保存到 %s", cfg.certDir)
+	log.Printf("证书已签发并保存到 %s", cfg.certDir)
 
 	cert, err := tls.X509KeyPair(certPEM, keyPEMOut)
 	if err != nil {

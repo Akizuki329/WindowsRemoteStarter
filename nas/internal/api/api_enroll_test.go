@@ -3,111 +3,78 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"testing"
-	"time"
-
-	"wrs-nas/internal/enrollment"
+	"wrs-nas/internal/registry"
 )
 
-// TestEnrollFlow 完整审批流：申请(pending) → 前端批准 → 长连接收到证书 → 幂等重取。
 func TestEnrollFlow(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()
 	defer env.host.Close()
 
-	csrPEM, _ := env.ca.GenCSR(t, testMAC, "127.0.0.1")
-	enrollBody := map[string]any{
-		"protocol": 1, "mac": testMAC, "hostname": "PC1",
-		"csr_pem": string(csrPEM), "ips": []string{"127.0.0.1"},
-	}
-
-	// 1. 主机发起申请（无证书），挂起等待审批
-	type enrollResp struct {
-		code int
-		raw  []byte
-	}
-	resCh := make(chan enrollResp, 1)
-	go func() {
-		resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enroll", "", "", enrollBody)
-		resCh <- enrollResp{resp.StatusCode, raw}
-	}()
-
-	// 2. 等待申请出现在审批列表
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		_, raw := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/api/v1/hosts/enrollments", "admin", "admin-pass", nil)
-		var list struct {
-			Enrollments []enrollment.View `json:"enrollments"`
-		}
-		_ = json.Unmarshal(raw, &list)
-		if len(list.Enrollments) == 1 && list.Enrollments[0].State == "pending" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("申请未出现在审批列表")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	// 3. 前端批准
-	resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enrollments/"+testMAC+"/approve", "admin", "admin-pass", nil)
+	csrPEM, _ := env.ca.GenCSR(t, "12:34:56:78:9a:bc", "127.0.0.1")
+	body := map[string]any{"mac": "12:34:56:78:9a:bc", "csr_pem": string(csrPEM)}
+	endpoint := env.front.URL + "/api/v1/hosts/enroll"
+	resp, raw := doReq(t, env.noCert, http.MethodPost, endpoint, "", "", body)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("批准 = %d: %s", resp.StatusCode, raw)
+		t.Fatalf("enrollment = %d: %s", resp.StatusCode, raw)
+	}
+	var result struct {
+		OK      bool   `json:"ok"`
+		State   string `json:"state"`
+		CertPEM string `json:"cert_pem"`
+		CAPEM   string `json:"ca_pem"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK || result.State != "approved" || result.CertPEM == "" || result.CAPEM == "" {
+		t.Fatalf("invalid enrollment response: %s", raw)
 	}
 
-	// 4. 挂起的申请长连接应收到证书
-	select {
-	case r := <-resCh:
-		if r.code != http.StatusOK {
-			t.Fatalf("申请应答 = %d: %s", r.code, r.raw)
-		}
-		var out struct {
-			OK      bool   `json:"ok"`
-			State   string `json:"state"`
-			CertPEM string `json:"cert_pem"`
-			CAPEM   string `json:"ca_pem"`
-		}
-		if err := json.Unmarshal(r.raw, &out); err != nil {
+	persistedKey := func() string {
+		raw, err := os.ReadFile(env.stateFile)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if !out.OK || out.State != "approved" || out.CertPEM == "" || out.CAPEM == "" {
-			t.Fatalf("应答不符: %s", r.raw)
+		var entries []registry.PersistedEntry
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("申请长连接未在批准后收到证书")
+		restored := registry.New()
+		restored.Restore(entries)
+		return restored.Get("12:34:56:78:9a:bc").IdentityKey()
 	}
-
-	// 5. 被批准主机再次申请（幂等）应立即拿到证书
-	resp, raw = doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enroll", "", "", enrollBody)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("幂等申请 = %d: %s", resp.StatusCode, raw)
+	firstKey := persistedKey()
+	if firstKey == "" {
+		t.Fatal("binding not persisted")
 	}
-}
-
-func TestEnrollReject(t *testing.T) {
-	env := newTestEnv(t)
-	defer env.front.Close()
-	defer env.host.Close()
-
-	csrPEM, _ := env.ca.GenCSR(t, testMAC)
-	body := map[string]any{"mac": testMAC, "csr_pem": string(csrPEM)}
-	resCh := make(chan int, 1)
-	go func() {
-		resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enroll", "", "", body)
-		resCh <- resp.StatusCode
-	}()
-	time.Sleep(200 * time.Millisecond)
-	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/enrollments/"+testMAC+"/reject", "admin", "admin-pass", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("拒绝 = %d", resp.StatusCode)
+	resp, _ = doReq(t, env.noCert, http.MethodPost, endpoint, "", "", body)
+	if resp.StatusCode != 200 || persistedKey() != firstKey {
+		t.Fatal("same-key renewal failed")
 	}
-	select {
-	case code := <-resCh:
-		if code != http.StatusForbidden {
-			t.Fatalf("被拒申请应答 = %d，期望 403", code)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("被拒申请未收到应答")
+	next, _ := env.ca.GenCSR(t, "12:34:56:78:9a:bc")
+	body["csr_pem"] = string(next)
+	resp, _ = doReq(t, env.noCert, http.MethodPost, endpoint, "", "", body)
+	if resp.StatusCode != 409 {
+		t.Fatalf("key replacement = %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.front.URL+"/api/v1/hosts/12:34:56:78:9a:bc", "admin", "admin-pass", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("delete = %d", resp.StatusCode)
+	}
+	if persistedKey() != "" {
+		t.Fatal("deleted key restored")
+	}
+	resp, _ = doReq(t, env.noCert, http.MethodPost, endpoint, "", "", body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("re-enroll = %d", resp.StatusCode)
+	}
+	body["csr_pem"] = "invalid"
+	resp, raw = doReq(t, env.noCert, http.MethodPost, endpoint, "", "", body)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid CSR = %d: %s", resp.StatusCode, raw)
 	}
 }
 

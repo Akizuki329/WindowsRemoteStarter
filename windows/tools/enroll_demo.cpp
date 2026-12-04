@@ -1,7 +1,9 @@
 // Minimal enrollment demo: uses the production OpenSSL-based EnrollAndInstall
 // (generate EC key + CSR, submit, validate, import into cert store).
 // Run as administrator. Usage: enroll_demo.exe [nas_url]
+#include "wrs_config.h"
 #include "wrs_crypto.h"
+#include <windows.h>
 #include "wrs_http.h"
 #include "wrs_protocol.h"
 #include "wrs_util.h"
@@ -12,9 +14,15 @@
 
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
-    std::string nasUrl = (argc > 1) ? argv[1] : "https://192.168.1.220:8443";
-    std::string mac = wrs::GetPrimaryMacAddress();
-    auto ips = wrs::GetLocalIPv4s();
+    wrs::Config cfg;
+    cfg.Load();
+    std::string nasUrl = (argc > 1) ? argv[1] : cfg.nas_url;
+    const auto& mac = cfg.adapter_mac;
+    auto ips = wrs::GetLocalIPv4s(mac);
+    if (mac.empty() || ips.empty()) {
+        fprintf(stderr, "请在管理工具中选择可用的物理网卡。\n");
+        return 1;
+    }
 
     printf("MAC: %s\nNAS: %s\nIPs:", mac.c_str(), nasUrl.c_str());
     for (auto& ip : ips) printf(" %s", ip.c_str());
@@ -22,11 +30,11 @@ int main(int argc, char** argv) {
 
     std::string err;
     bool ok = wrs::crypto::EnrollAndInstall(mac, ips,
-        [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& serr) {
+        [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& controlKey, std::string& serr) {
             printf("CSR 已生成 (%zu 字节)，提交申请...\n", csr.size());
             auto o = wrs::http::Enroll(nasUrl, mac, wrs::GetHostname(), csr, ips, wrs::kEnrollTimeoutMs);
-            if (o.approved) { certPem = o.certPem; caPem = o.caPem; return true; }
-            serr = o.rejected ? ("被拒绝: " + o.msg) : o.msg;
+            if (o.approved) { certPem = o.certPem; caPem = o.caPem; controlKey = o.controlKey; return true; }
+            serr = o.msg;
             return false;
         }, err);
 

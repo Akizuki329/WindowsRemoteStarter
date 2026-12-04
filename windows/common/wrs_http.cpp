@@ -8,6 +8,7 @@
 #include <winhttp.h>
 #include <wincrypt.h>
 #include <cstdio>
+#include <cwctype>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
@@ -39,12 +40,31 @@ std::vector<BYTE> HexToBytes(const std::string& hex) {
     return out;
 }
 
+// Older WRS host certificates could carry IP/DNS SANs supplied in a CSR.
+// A host certificate must never bootstrap the NAS controller identity.
+bool IsNasServerCertificate(HINTERNET request) {
+    PCCERT_CONTEXT cert = nullptr;
+    DWORD bytes = sizeof(cert);
+    if (!WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, &cert, &bytes)) return false;
+    wchar_t cn[18]{};
+    DWORD length = CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0,
+                                      const_cast<char*>(szOID_COMMON_NAME), nullptr, 0);
+    if (length == 18)
+        CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, const_cast<char*>(szOID_COMMON_NAME), cn, 18);
+    CertFreeCertificateContext(cert);
+    if (length == 0) return false;
+    if (length != 18) return true;
+    for (int i = 0; i < 17; ++i)
+        if ((i % 3 == 2) ? cn[i] != L':' : !iswxdigit(cn[i])) return true;
+    return false;
+}
+
 std::wstring ToWide(const std::string& s) { return Utf8ToWide(s); }
 
 } // namespace
 
 Response PostJson(const std::string& baseUrl, const std::string& path,
-                  const std::string& jsonBody, bool verifyServerCert,
+                  const std::string& jsonBody,
                   const std::string& clientCertThumbprint, int timeoutMs) {
     Response r;
 
@@ -58,7 +78,7 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
         r.error = "URL 解析失败: " + WideToUtf8(fullUrl);
         return r;
     }
-    bool secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS) { r.error = "NAS 地址必须使用 HTTPS"; return r; }
     std::wstring hostW(host, uc.dwHostNameLength);
     std::wstring pathW;
     if (uc.dwUrlPathLength > 0) pathW.assign(urlPath, uc.dwUrlPathLength); else pathW = L"/";
@@ -73,7 +93,7 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
     if (hConn) {
         hReq = WinHttpOpenRequest(hConn, L"POST", pathW.c_str(), nullptr,
                                   WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                  secure ? WINHTTP_FLAG_SECURE : 0);
+                                  WINHTTP_FLAG_SECURE);
     }
 
     if (!hReq) {
@@ -83,11 +103,13 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
         return r;
     }
 
-    // Server cert validation toggle (TOFU enroll).
-    if (secure && !verifyServerCert) {
-        DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-                      SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-        WinHttpSetOption(hReq, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags));
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+        r.error = "无法禁用 HTTPS 重定向";
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return r;
     }
 
     // mTLS client certificate.
@@ -115,9 +137,7 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
             }
         }
     } else {
-        // No client cert (TOFU enroll): the NAS requests-but-not-requires one
-        // (VerifyClientCertIfGiven); tell WinHTTP not to auto-select any, matching
-        // Go's default "send no client certificate" behavior.
+        // Enrollment uses a signed CSR without a client TLS certificate.
         WinHttpSetOption(hReq, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
                          WINHTTP_NO_CLIENT_CERT_CONTEXT, 0);
     }
@@ -133,6 +153,11 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
 
     if (!WinHttpReceiveResponse(hReq, nullptr)) {
         r.error = "WinHttpReceiveResponse 失败 (错误 " + std::to_string(GetLastError()) + ")";
+        goto cleanup;
+    }
+
+    if (!IsNasServerCertificate(hReq)) {
+        r.error = "NAS 服务端证书身份无效";
         goto cleanup;
     }
 
@@ -171,7 +196,6 @@ EnrollOutcome Enroll(const std::string& baseUrl, const std::string& mac,
                      const std::string& hostname, const std::string& csrPem,
                      const std::vector<std::string>& ips, int timeoutMs) {
     EnrollOutcome out;
-
     json::Value body = json::Value::MakeObject();
     body.set("protocol", json::Value::IntVal(kProtocolVersion));
     body.set("mac", json::Value::StrVal(mac));
@@ -182,7 +206,7 @@ EnrollOutcome Enroll(const std::string& baseUrl, const std::string& mac,
     body.set("ips", std::move(arr));
 
     Response r = PostJson(baseUrl, kApiEnroll, body.Dump(),
-                          /*verifyServerCert=*/false, /*clientCert=*/"", timeoutMs);
+                          /*clientCert=*/"", timeoutMs);
     if (!r.ok) { out.msg = r.error; return out; }
 
     json::Value v;
@@ -190,16 +214,15 @@ EnrollOutcome Enroll(const std::string& baseUrl, const std::string& mac,
     if (!json::Value::Parse(r.body, v, &perr)) { out.msg = "响应解析失败: " + perr; return out; }
 
     std::string state = v["state"].isString() ? v["state"].asString() : "";
-    if (state == "approved") {
+    if (r.status == 200 && state == "approved") {
         if (const auto* c = v.find("cert_pem"); c && c->isString()) out.certPem = c->asString();
         if (const auto* c = v.find("ca_pem"); c && c->isString()) out.caPem = c->asString();
-        out.approved = !out.certPem.empty();
-        if (!out.approved) out.msg = "批准应答缺少证书";
-    } else if (state == "rejected" || r.status == 403) {
-        out.rejected = true;
-        out.msg = v["msg"].isString() ? v["msg"].asString() : "证书申请已被拒绝";
+        if (const auto* k = v.find("nas_control_key"); k && k->isString()) out.controlKey = k->asString();
+        out.approved = !out.certPem.empty() && !out.caPem.empty() && out.controlKey.size() == 64 &&
+                       out.controlKey.find_first_not_of("0123456789abcdef") == std::string::npos;
+        if (!out.approved) out.msg = "签发响应缺少主机证书或 CA";
     } else {
-        out.msg = v["msg"].isString() ? v["msg"].asString() : "等待管理员审批";
+        out.msg = v["msg"].isString() ? v["msg"].asString() : "证书申请失败";
     }
     return out;
 }
@@ -211,7 +234,7 @@ bool RegisterHost(const std::string& baseUrl, const std::string& mac,
                   bool* certError) {
     if (certError) *certError = false;
     Response r = PostJson(baseUrl, kApiRegister, jsonRegisterBody,
-                          /*verifyServerCert=*/true, clientCertThumbprint, 10000);
+                          clientCertThumbprint, 10000);
     if (!r.ok) { err = r.error; return false; }
     json::Value v;
     std::string perr;
@@ -232,7 +255,7 @@ bool Heartbeat(const std::string& baseUrl, const std::string& mac,
     std::string path = std::string("/api/v1/hosts/") + mac + "/heartbeat";
     std::string body = "{\"protocol\":1}";
     Response r = PostJson(baseUrl, path, body,
-                          /*verifyServerCert=*/true, clientCertThumbprint, 10000);
+                          clientCertThumbprint, 10000);
     if (!r.ok) { err = r.error; return false; }
     if (r.status != 200) { err = "心跳返回 HTTP " + std::to_string(r.status); return false; }
     return true;

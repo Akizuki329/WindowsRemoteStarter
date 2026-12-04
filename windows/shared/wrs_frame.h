@@ -14,6 +14,7 @@ enum class Type : uint8_t {
     Empty    = 0x00,   // no password available
     Password = 0x01,   // payload = DPAPI blob (LOCAL_MACHINE)
     Ack      = 0x02,   // CP -> service: confirm seq, destroy blob
+    LoginFailed = 0x03, // CP -> service: Windows rejected the submitted credentials
 };
 
 constexpr size_t kHeaderSize = 4 + 1 + 4 + 4; // 13 bytes

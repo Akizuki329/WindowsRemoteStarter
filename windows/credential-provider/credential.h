@@ -1,6 +1,8 @@
 // WRS — ICredentialProviderCredential implementation (auto-submit).
 #pragma once
 
+#include <cstdint>
+
 #include <windows.h>
 #include <credentialprovider.h>
 
@@ -41,5 +43,6 @@ public:
 
 private:
     long _cRef = 1;
+    uint32_t _submittedSequence = 0;
     ICredentialProviderCredentialEvents* _pcpce = nullptr;
 };

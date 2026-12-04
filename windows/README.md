@@ -6,14 +6,14 @@
 
 | 组件 | 文件 | 说明 |
 |---|---|---|
-| GUI 管理工具 | `WRSHostManager.exe` | 一键注册/卸载/启动/停止 Windows 服务；一键申请密钥（证书）；状态与日志展示 |
+| GUI 管理工具 | `WRSHostManager.exe` | 一键注册/卸载/启动/停止 Windows 服务；物理网卡选择；状态与日志展示 |
 | Windows 服务 | `WRSHostService.exe` | Session 0 / LocalSystem 开机自启；证书申请→报备→心跳状态机；mTLS 反向监听；密码 DPAPI 驻留 + 命名管道 |
 | 凭据提供程序 | `WRSProvider.dll` | Winlogon 登录界面自动提交凭据（免密登录），从命名管道读取服务驻留的密码 |
 
 核心功能：
 
 - **一键注册 Windows 服务**：`CreateService` 注册为 `WRSHostService`（`SERVICE_AUTO_START`、LocalSystem），配置失败恢复（10s/30s 重启）与服务描述。
-- **申请密钥**：用 OpenSSL 生成 ECDSA P-256 密钥对 + PKCS#10 CSR（CN=本机 MAC），`POST /api/v1/hosts/enroll` 长轮询等待 NAS 前端审批，签发后把主机证书装入 `LocalMachine\My`、CA 装入受信任根。
+- **自动申请证书**：服务启动后使用所选物理网卡的 MAC 生成 CSR，经 HTTPS 向 NAS 提交。NAS 校验 CSR 和 MAC 的公钥绑定后立即签发证书。
 - **自动登录**：服务收到 NAS 反向下发的密码后 DPAPI 加密驻留内存；`WRSProvider.dll` 在登录界面读取并解密，`CredPackAuthenticationBuffer` + `CredMarshalCredential` 自动提交，进入桌面。
 
 ## 目录结构
@@ -44,7 +44,7 @@ windows/
 │   └── WRSProvider.def      # 导出
 └── gui/
     ├── main.cpp             # Win32 对话框与交互/线程
-    ├── manager.h/.cpp       # 服务管理 + 一次性申请密钥流程
+    ├── manager.h/.cpp       # Windows 服务管理
     ├── resource.h
     └── resources.rc
 ```
@@ -66,14 +66,19 @@ cmake --build build/out --config Release
 - `build/out/Release/WRSProvider.dll`（凭据提供程序）
 - `build/out/Release/libcrypto-3-x64.dll`（OpenSSL 运行时，服务/GUI/demo 依赖，CP 不依赖）
 
+## 物理网卡与证书注册
+
+升级已有安装时，以管理员身份打开管理工具，停止服务并在下拉框选择网卡。注册、启动或保存配置会持久化网卡 MAC。换网卡前先停止服务。
+
+Windows 必须信任 NAS 管理端口的 HTTPS 证书。使用项目自签证书时，先将 NAS 的 `ca.crt` 导入本地计算机的「受信任的根证书颁发机构」，并使用匹配证书 SAN 的 NAS 地址。
+
 ## 部署与使用
 
 1. **准备**：先按 `nas/README.md` 部署 NAS 并生成私有 CA / 服务器证书（`gen-certs.sh`）。
 2. **运行 GUI**：右键以管理员身份运行 `WRSHostManager.exe`。
-3. 填写 **NAS 地址** 与 **监听端口**（默认 `15888`），点 **保存配置**。
+3. 填写 **NAS 地址** 与 **监听端口**（默认 `15888`），选择物理网卡并保存。
 4. 点 **注册服务** —— 注册 `WRSHostService`。
-5. 点 **申请密钥** —— 生成 CSR 并提交，NAS 前端「待审批主机」面板点批准；获批后自动装证书。
-6. 点 **启动服务**（或重启主机）。服务进入 `registered` 后主机即 `online`。
+5. 点 **启动服务**。首次启动时，服务自动申请证书并报备。
 
 ### 安装凭据提供程序（自动登录）
 
@@ -132,5 +137,9 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 - **防火墙**：反向监听端口 `15888` 需要放行（建议限制来源 IP 为 NAS）：
   `New-NetFirewallRule -DisplayName "WRS Reverse" -Direction Inbound -Protocol TCP -LocalPort 15888 -RemoteAddress <NAS_IP> -Action Allow`
 - **代码签名**：`WRSProvider.dll` 与 `WRSHostService.exe` 建议签名；Win11 对未签名的凭据提供程序可能拒绝加载。测试可自签代码签名证书 + `signtool sign`（见设计文档 §12.5）。
-- **安全边界**：密码全程不落盘（DPAPI 仅内存驻留、ACK/TTL 销毁）；首次申请为 TOFU，获批后校验证书链与 CN 才入网。
+- **安全边界**：密码全程不落盘（DPAPI 仅内存驻留、ACK/TTL 销毁）；首次申请验证 NAS HTTPS 证书，收到签发结果后校验主机证书链与 CN。
 - **CP 依赖最小化**：`WRSProvider.dll` 只链接 crypt32/credui/advapi32/ole32，不引入 OpenSSL，避免污染 LogonUI 进程。
+
+首次登记通过受信任的 HTTPS 固定 NAS 控制公钥。NAS 在主机状态文件中保存 MAC 和主机公钥指纹。重装导致主机私钥丢失时，在管理页删除旧主机，再启动新服务登记。删除同时清除暂存密码。首次登记采用先到先绑定。
+
+从没有公钥绑定的旧版本升级时，已有报备记录需先在管理页删除，再用新版登记。NAS 控制私钥轮换时，先在可信渠道核实新身份，再在 Windows 本机停止服务并移除旧的 `nas-control.sha256`，然后启动服务重新配对。

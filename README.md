@@ -10,16 +10,16 @@
 ```
 
 - 目标平台：NAS（Docker）+ Winext_trading_day_rangendows 11（23H2+）目标主机
-- 认证：主机证书审批制 + mTLS 双向认证（私有 CA 签发主机证书，CN=主机 MAC）
+- 认证：主机证书自动签发 + mTLS 双向认证（私有 CA 签发主机证书，CN=主机 MAC）
 
 ## 组件总览
 
 | 组件 | 位置 | 技术栈 | 说明 |
 |---|---|---|---|
 | NAS 中转服务 | `nas/` | Go + Docker | REST API / WOL / 动态主机注册表 / 私有 CA 签发 / mTLS 反向密码下发 |
-| 网页前端 | `nas/web/` | 原生 HTML/JS | 登录、主机列表、亮机、密码下发、证书审批 |
+| 网页前端 | `nas/web/` | 原生 HTML/JS | 登录、主机列表、亮机、密码下发、登录状态 |
 | Windows 服务 | `windows/` | C++ | 证书申请→报备→心跳状态机 + mTLS 监听 + 密码驻留 |
-| Windows GUI | `windows/` | C++/Win32 | 一键注册服务 + 一键申请密钥 + 状态/日志 |
+| Windows GUI | `windows/` | C++/Win32 | 服务管理、物理网卡选择、状态与日志 |
 | 凭据提供程序 | `windows/` | C++/COM | Winlogon 登录界面自动提交凭据（免密登录） |
 
 ## 快速部署
@@ -46,7 +46,7 @@ docker compose up -d --build
 | `WRS_AUTO_CERTS` | 默认 `true`：证书缺失时自动生成，已有有效证书不覆盖 |
 
 浏览器访问 `https://<NAS_IP>:8443`，信任 `certs/ca.crt`（自签证书告警），用配置的账号登录。
-容器把生成的 CA/证书写到 `./certs`，**请保留该目录**（删除后主机会因 CA 变更需要重新审批）。
+容器把生成的 CA/证书写到 `./certs`，**请保留该目录**（删除后主机会因 CA 变更需要重新申请证书）。
 
 ### 端口规划（v0.3 起）
 
@@ -157,15 +157,15 @@ cmake --build build/out --config Release
 目标机部署（把 `build\out\Release\` 里 6 个分发文件拷到目标机，然后）：
 
 1. 以管理员运行 `WRSHostManager.exe`
-2. 填 **NAS 地址**（`https://<NAS_IP>:8443`）、**NAS 主机端口**（8444）、**本机监听端口**（15888），点 **保存配置**
-3. 点 **注册服务**（自动：导证书信任 + 防火墙规则 + 注册服务 + 注册凭据提供程序）
-4. 点 **申请密钥** → 在 NAS 前端**批准**申请
-5. 点 **启动服务** → NAS 主机列表变 `在线`
+2. 填 **NAS 地址**（`https://<NAS_IP>:8443`）、**NAS 主机端口**（8444）、**本机监听端口**（15888）。
+3. 选择物理网卡并保存。使用自签 NAS HTTPS 证书时，先将 NAS CA 导入 Windows 本地计算机受信任根证书库。
+4. 点 **注册服务**（自动导入代码签名证书、配置防火墙并注册凭据提供程序）。
+5. 点 **启动服务**，等待主机出现在 NAS 列表中。
 
 ## 使用流程
 
 1. **亮机**：网页「亮机」输入目标主机 MAC，NAS 发 WOL 魔术包（UDP 9）。
-2. **主机上线**：主机开机后服务自动报备（首次开机先在网页「待审批主机」面板点**批准**签发证书），列表变 `在线`。
+2. **主机上线**：主机开机后服务自动报备（首次启动时绑定主机公钥并领取证书），列表变 `在线`。
 3. **下发密码自动登录**：网页「下发密码」填用户名+密码 → NAS 经 mTLS 反向推送到主机服务 → 服务 DPAPI 加密驻留 → 登录界面凭据提供程序读取并自动提交 → 进入桌面。
 
 > 密码全程不落盘：NAS 内存暂存（TTL 5 分钟）、服务 DPAPI 仅驻留内存（TTL 120s）、提交后立即销毁。
@@ -175,7 +175,7 @@ cmake --build build/out --config Release
 | 文档 | 内容 |
 |---|---|
 | [`docs/design.md`](docs/design.md) | 总体设计、ADR、时序、安全、部署运维 |
-| [`docs/https-api.md`](docs/https-api.md) | HTTPS 接口协议（v2，证书审批 + mTLS） |
+| [`docs/https-api.md`](docs/https-api.md) | HTTPS 接口协议（v2，自动签发 + mTLS） |
 | [`docs/windows-build-deploy.md`](docs/windows-build-deploy.md) | Windows 端编译、签名、分发、全新环境部署、验收清单 |
 | [`docs/windows-fix-guide.md`](docs/windows-fix-guide.md) | Windows 登录循环事故修复指南 |
 | [`nas/README.md`](nas/README.md) | NAS 服务 + 前端部署与联调 |

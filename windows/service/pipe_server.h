@@ -16,19 +16,20 @@ public:
     explicit PasswordHolder(int ttlSeconds);
     ~PasswordHolder();
 
-    void OnPassword(const ReversePassword& p) override;   // DPAPI-encrypt + hold
+    bool OnPassword(const ReversePassword& p) override;   // DPAPI-encrypt + hold
+    const char* LoginState() override;
     void ExpireIfNeeded();                                // zeroize if TTL elapsed
-    void Clear();                                         // zeroize immediately
-
-    bool HasBlob() const;
-    std::vector<uint8_t> GetBlob() const;                 // copy of DPAPI blob
-    std::string Username() const;
+    std::vector<uint8_t> GetBlob(uint32_t& sequence) const;
+    void Acknowledge(uint32_t sequence);
+    void LoginFailed(uint32_t sequence);
 
 private:
+    void ClearBlob(); // Caller holds cs_.
     mutable CRITICAL_SECTION cs_;
     std::vector<uint8_t> blob_;
-    std::string username_;
+    uint32_t sequence_ = static_cast<uint32_t>(GetTickCount64());
     ULONGLONG expiryTick_ = 0;
+    ULONGLONG loginUntil_ = 0;
     int ttlSeconds_;
 };
 

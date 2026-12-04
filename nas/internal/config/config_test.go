@@ -16,7 +16,7 @@ var wrsEnvKeys = []string{
 	"WRS_NAS_HOST", "WRS_NAS_IP", "WRS_AUTO_CERTS",
 	"WRS_ADMIN_USER", "WRS_ADMIN_PASSWORD", "WRS_ADMIN_PASSWORD_FILE",
 	"WRS_ADMIN_PASSWORD_HASH", "WRS_ADMIN_PASSWORD_HASH_FILE",
-	"WRS_ENROLL_TIMEOUT_S", "WRS_HOST_CERT_VALIDITY_S", "WRS_WAKE_TIMEOUT_S",
+	"WRS_HOST_CERT_VALIDITY_S", "WRS_WAKE_TIMEOUT_S",
 	"WRS_PASSWORD_TTL_S", "WRS_HOST_TTL_S", "WRS_HEARTBEAT_INTERVAL_S",
 }
 
@@ -213,7 +213,6 @@ func TestCustomCertPathsAndTimeouts(t *testing.T) {
 	t.Setenv("WRS_TLS_KEY", filepath.Join(dir, "custom.key"))
 	t.Setenv("WRS_CA_CERT", filepath.Join(dir, "root.crt"))
 	t.Setenv("WRS_CA_KEY", filepath.Join(dir, "root.key"))
-	t.Setenv("WRS_ENROLL_TIMEOUT_S", "15")
 	t.Setenv("WRS_ADMIN_PASSWORD", "pw")
 
 	cfg, err := Load(missingConfigPath(t))
@@ -222,9 +221,6 @@ func TestCustomCertPathsAndTimeouts(t *testing.T) {
 	}
 	if cfg.Server.TLSCert != filepath.Join(dir, "custom.crt") {
 		t.Errorf("自定义证书路径未生效: %q", cfg.Server.TLSCert)
-	}
-	if cfg.EnrollTimeoutS != 15 {
-		t.Errorf("EnrollTimeoutS = %d, 期望 15", cfg.EnrollTimeoutS)
 	}
 }
 

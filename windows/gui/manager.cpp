@@ -282,34 +282,4 @@ std::string ServiceState() {
     return state;
 }
 
-bool Enroll(const std::string& nasUrl, const std::string& mac, LogFn log, std::string& err) {
-    log(L"正在生成 ECDSA P-256 密钥与证书请求 (CSR) ...");
-
-    auto ips = GetLocalIPv4s();
-    std::string cerr;
-    bool ok = crypto::EnrollAndInstall(mac, ips,
-        [&](const std::string& csr, std::string& certPem, std::string& caPem, std::string& serr) {
-            // Long-poll with the SAME CSR until approved/rejected (mirrors enroll-demo).
-            for (int attempt = 1; ; ++attempt) {
-                auto o = http::Enroll(nasUrl, mac, GetHostname(), csr, ips, wrs::kEnrollTimeoutMs);
-                if (o.approved) {
-                    certPem = o.certPem;
-                    caPem = o.caPem;
-                    log(L"已获批准，正在安装主机证书 ...");
-                    return true;
-                }
-                if (o.rejected) { serr = "证书申请被拒绝: " + o.msg; return false; }
-                log(L"第 " + std::to_wstring(attempt) + L" 次：等待审批中 ...");
-                Sleep(3000);
-            }
-        }, cerr);
-
-    if (ok) {
-        log(L"证书已安装到 LocalMachine\\My（CA 已写入受信任根）。");
-        return true;
-    }
-    err = cerr;
-    return false;
-}
-
 } // namespace wrs::manager

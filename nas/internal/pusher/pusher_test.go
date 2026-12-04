@@ -1,8 +1,10 @@
 package pusher
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -195,5 +197,25 @@ func TestSendPasswordRequiresClientCertOnHost(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "https://")
 	if _, err := cli.SendPassword(addr, PasswordMessage{CmdID: "c"}); err == nil {
 		t.Fatal("NAS 未带证书应被主机拒绝")
+	}
+}
+
+func TestReverseProbeRequiresBoundKey(t *testing.T) {
+	ca := testutil.NewMiniCA(t)
+	const mac = "aa:bb:cc:dd:ee:ff"
+	srv, _ := newMockHost(t, ca, mac)
+	defer srv.Close()
+	cert, err := x509.ParseCertificate(srv.TLS.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	cli := New(ca.Pool, newNASClientCert(t, ca))
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	if err := cli.ForHost(mac, hex.EncodeToString(sum[:])).Ping(addr); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.ForHost(mac, strings.Repeat("0", 64)).Ping(addr); err == nil {
+		t.Fatal("accepted unbound key")
 	}
 }

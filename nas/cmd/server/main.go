@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 	"wrs-nas/internal/ca"
 	"wrs-nas/internal/certs"
 	"wrs-nas/internal/config"
-	"wrs-nas/internal/enrollment"
 	"wrs-nas/internal/le"
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
@@ -84,19 +84,25 @@ func main() {
 		log.Fatalf("加载服务器证书失败: %v", err)
 	}
 
+	if cfg.StateFile == "" {
+		cfg.StateFile = filepath.Join(filepath.Dir(cfg.CA.Cert), "hosts.json")
+	}
 	reg := registry.New()
 	// 主机列表持久化：恢复记忆（重启后离线主机仍显示在列表，亮机无需手动输 MAC）
 	if cfg.StateFile != "" {
 		if raw, err := os.ReadFile(cfg.StateFile); err == nil {
 			var list []registry.PersistedEntry
-			if err := json.Unmarshal(raw, &list); err == nil {
+			if err := json.Unmarshal(raw, &list); err != nil {
+				log.Fatalf("读取主机绑定失败: %v", err)
+			} else {
 				reg.Restore(list)
 				log.Printf("已从 %s 恢复 %d 台主机记录", cfg.StateFile, len(list))
 			}
+		} else if !os.IsNotExist(err) {
+			log.Fatal(err)
 		}
 	}
 	queue := passwordq.New(time.Duration(cfg.PasswordTTLS) * time.Second)
-	enrollMgr := enrollment.New()
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
 
 	// Let's Encrypt（管理端口证书，可选）：启动时签发/续签 + 每日检查自动续期
@@ -106,12 +112,12 @@ func main() {
 	}
 	go leMgr.RunRenewLoop(ctx)
 
-	srv, err := api.New(cfg, reg, queue, caMgr, enrollMgr, pushCli, leMgr, web.FS)
+	srv, err := api.New(cfg, reg, queue, caMgr, pushCli, leMgr, web.FS)
 	if err != nil {
 		log.Fatalf("初始化 API 失败: %v", err)
 	}
 
-	// 后台维护：主机 TTL、亮机超时、暂存密码 TTL、审批记录与下发结果清理
+	// 后台维护：主机 TTL、亮机超时、暂存密码 TTL、下发结果清理
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -128,13 +134,10 @@ func main() {
 				for _, cmdID := range queue.Cleanup(now) {
 					srv.NoteCmd(cmdID, "expired", "暂存超时销毁")
 				}
-				enrollMgr.Sweep(time.Hour, now)
 				srv.PruneCmdLog(time.Hour)
 				// 周期持久化主机列表（含记忆的可达 IP）
-				if cfg.StateFile != "" {
-					if data, err := json.Marshal(reg.Snapshot()); err == nil {
-						_ = os.WriteFile(cfg.StateFile, data, 0o644) // 无敏感信息，宿主机可读
-					}
+				if err := srv.SaveState(); err != nil {
+					log.Printf("保存主机状态失败: %v", err)
 				}
 			}
 		}

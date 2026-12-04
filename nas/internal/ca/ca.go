@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"os"
 	"strings"
 	"time"
@@ -74,10 +73,15 @@ func (m *Manager) Pool() *x509.CertPool { return m.pool }
 // CARawPEM 返回 CA 证书 PEM（随主机证书一并下发，供主机安装信任）。
 func (m *Manager) CARawPEM() []byte { return m.pem }
 
+// HostDNSName identifies a host independently of its network addresses.
+func HostDNSName(mac string) string {
+	return "wrs-" + strings.ReplaceAll(strings.ToLower(mac), ":", "-") + ".invalid"
+}
+
 // SignHostCSR 校验并签发主机证书。
-// mac 必须与 CSR 的 CN 一致；SAN 优先沿用 CSR 内容，CSR 未携带 IP SAN 时用 fallbackIPs 兜底。
+// mac 必须与 CSR 的 CN 一致；SAN 由 NAS 根据 MAC 构造。
 // 签发的证书同时具备客户端与服务端用途（注册时作客户端证书，反向监听时作服务器证书）。
-func (m *Manager) SignHostCSR(csrPEM []byte, mac string, fallbackIPs []net.IP, validity time.Duration) ([]byte, error) {
+func (m *Manager) SignHostCSR(csrPEM []byte, mac string, validity time.Duration) ([]byte, error) {
 	block, _ := pem.Decode(csrPEM)
 	if block == nil {
 		return nil, errors.New("CSR PEM 解析失败")
@@ -91,10 +95,6 @@ func (m *Manager) SignHostCSR(csrPEM []byte, mac string, fallbackIPs []net.IP, v
 	}
 	if !strings.EqualFold(csr.Subject.CommonName, mac) {
 		return nil, fmt.Errorf("CSR 的 CN(%q) 与主机 MAC(%q) 不一致", csr.Subject.CommonName, mac)
-	}
-	ips := append([]net.IP(nil), csr.IPAddresses...)
-	if len(ips) == 0 {
-		ips = append(ips, fallbackIPs...)
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
@@ -112,8 +112,7 @@ func (m *Manager) SignHostCSR(csrPEM []byte, mac string, fallbackIPs []net.IP, v
 			x509.ExtKeyUsageServerAuth,
 		},
 		BasicConstraintsValid: true,
-		DNSNames:              append([]string(nil), csr.DNSNames...),
-		IPAddresses:           ips,
+		DNSNames:              []string{HostDNSName(mac)},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, m.cert, csr.PublicKey, m.key)
 	if err != nil {

@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include <sddl.h>
+#include <wtsapi32.h>
 
 #include <vector>
 #include <cstring>
@@ -18,6 +19,16 @@ namespace wrs {
 namespace {
 constexpr wchar_t kPipeSecurity[] =
     L"D:P(A;;GA;;;SY)(A;;GR;;;BA)";   // SYSTEM full, Administrators read, deny others
+
+bool WaitForPipeIO(HANDLE pipe, OVERLAPPED& operation, HANDLE stop, DWORD timeout, DWORD& bytes) {
+    if (GetLastError() != ERROR_IO_PENDING) return false;
+    HANDLE events[] = {stop, operation.hEvent};
+    if (WaitForMultipleObjects(2, events, FALSE, timeout) == WAIT_OBJECT_0 + 1)
+        return GetOverlappedResult(pipe, &operation, &bytes, FALSE) != FALSE;
+    CancelIoEx(pipe, &operation);
+    GetOverlappedResult(pipe, &operation, &bytes, TRUE);
+    return false;
+}
 }
 
 // ---------------------------------------------------------------------------
@@ -28,25 +39,19 @@ PasswordHolder::PasswordHolder(int ttlSeconds) : ttlSeconds_(ttlSeconds) {
 }
 
 PasswordHolder::~PasswordHolder() {
-    Clear();
+    ClearBlob();
     DeleteCriticalSection(&cs_);
 }
 
-void PasswordHolder::Clear() {
-    EnterCriticalSection(&cs_);
+void PasswordHolder::ClearBlob() {
     if (!blob_.empty()) {
         SecureZeroMemory(blob_.data(), blob_.size());
         blob_.clear();
     }
-    if (!username_.empty()) {
-        SecureZeroMemory(username_.data(), username_.size());
-        username_.clear();
-    }
     expiryTick_ = 0;
-    LeaveCriticalSection(&cs_);
 }
 
-void PasswordHolder::OnPassword(const ReversePassword& p) {
+bool PasswordHolder::OnPassword(const ReversePassword& p) {
     // Encrypt immediately with DPAPI (LOCAL_MACHINE); plaintext = "user\0password".
     std::string plain = p.username;
     plain.push_back('\0');
@@ -66,7 +71,7 @@ void PasswordHolder::OnPassword(const ReversePassword& p) {
                           CRYPTPROTECT_LOCAL_MACHINE, &out) || !out.pbData) {
         SecureZeroMemory(plain.data(), plain.size());
         Log(LogLevel::Error, "pipe: CryptProtectData 失败");
-        return;
+        return false;
     }
     SecureZeroMemory(plain.data(), plain.size());
 
@@ -74,43 +79,78 @@ void PasswordHolder::OnPassword(const ReversePassword& p) {
     if (!blob_.empty()) SecureZeroMemory(blob_.data(), blob_.size());
     blob_.assign(out.pbData, out.pbData + out.cbData);
     LocalFree(out.pbData);
-    username_.assign(p.username);
+    if (++sequence_ == 0) ++sequence_;
     expiryTick_ = GetTickCount64() + (ULONGLONG)ttlSeconds_ * 1000;
+    loginUntil_ = expiryTick_;
     LeaveCriticalSection(&cs_);
 
     Log(LogLevel::Info, "pipe: 已驻留密码 (cmd=%s, user=%s, ttl=%ds)",
         p.cmd_id.c_str(), p.username.c_str(), ttlSeconds_);
+    return true;
+}
+
+const char* PasswordHolder::LoginState() {
+    EnterCriticalSection(&cs_);
+    uint32_t observedSequence = sequence_;
+    LeaveCriticalSection(&cs_);
+
+    PWTS_SESSION_INFOW sessions = nullptr;
+    DWORD count = 0;
+    if (!WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count))
+        return "unknown";
+    bool loggedIn = false;
+    bool queryFailed = false;
+    for (DWORD i = 0; i < count && !loggedIn; ++i) {
+        const auto& session = sessions[i];
+        if (session.SessionId == 0 ||
+            (session.State != WTSActive && session.State != WTSDisconnected)) continue;
+        LPWSTR username = nullptr;
+        DWORD bytes = 0;
+        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session.SessionId,
+                                        WTSUserName, &username, &bytes)) {
+            loggedIn = username && bytes >= sizeof(wchar_t) && username[0] != L'\0';
+            WTSFreeMemory(username);
+        } else {
+            queryFailed = true;
+        }
+    }
+    WTSFreeMemory(sessions);
+    EnterCriticalSection(&cs_);
+    if (loggedIn && observedSequence == sequence_) loginUntil_ = 0;
+    bool pending = GetTickCount64() < loginUntil_;
+    LeaveCriticalSection(&cs_);
+    if (loggedIn) return "logged_in";
+    if (queryFailed) return "unknown";
+    return pending ? "logging_in" : "logged_out";
 }
 
 void PasswordHolder::ExpireIfNeeded() {
     EnterCriticalSection(&cs_);
-    bool expired = (expiryTick_ != 0 && GetTickCount64() >= expiryTick_);
+    if (expiryTick_ != 0 && GetTickCount64() >= expiryTick_) ClearBlob();
     LeaveCriticalSection(&cs_);
-    if (expired) {
-        Log(LogLevel::Warn, "pipe: 密码 TTL 到期，销毁");
-        Clear();
-    }
 }
 
-bool PasswordHolder::HasBlob() const {
+std::vector<uint8_t> PasswordHolder::GetBlob(uint32_t& sequence) const {
     EnterCriticalSection(&cs_);
-    bool h = !blob_.empty();
-    LeaveCriticalSection(&cs_);
-    return h;
-}
-
-std::vector<uint8_t> PasswordHolder::GetBlob() const {
-    EnterCriticalSection(&cs_);
-    std::vector<uint8_t> copy = blob_;
+    sequence = sequence_;
+    auto copy = blob_;
     LeaveCriticalSection(&cs_);
     return copy;
 }
 
-std::string PasswordHolder::Username() const {
+void PasswordHolder::Acknowledge(uint32_t sequence) {
     EnterCriticalSection(&cs_);
-    std::string u = username_;
+    if (sequence == sequence_) ClearBlob();
     LeaveCriticalSection(&cs_);
-    return u;
+}
+
+void PasswordHolder::LoginFailed(uint32_t sequence) {
+    EnterCriticalSection(&cs_);
+    if (sequence == sequence_) {
+        ClearBlob();
+        loginUntil_ = 0;
+    }
+    LeaveCriticalSection(&cs_);
 }
 
 // ---------------------------------------------------------------------------
@@ -131,10 +171,13 @@ void PipeServer::Run() {
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 kPipeSecurity, SDDL_REVISION_1, &sd, nullptr)) {
             sa.lpSecurityDescriptor = sd;
+        } else {
+            Log(LogLevel::Error, "pipe: 无法设置访问权限");
+            return;
         }
 
-        HANDLE pipe = CreateNamedPipeW(kPipeName, PIPE_ACCESS_DUPLEX,
-                                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+        HANDLE pipe = CreateNamedPipeW(kPipeName, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                        1, 4096, 4096, 0, &sa);
         if (sd) LocalFree(sd);
         if (pipe == INVALID_HANDLE_VALUE) {
@@ -143,53 +186,60 @@ void PipeServer::Run() {
                 Log(LogLevel::Warn, "pipe: 创建命名管道失败 (%d)", e);
                 lastPipeError = e;
             }
-            Sleep(5000);
+            WaitForSingleObject(stopEvent_, 5000);
             continue;
         }
         lastPipeError = 0;
 
-        // Wait for a client with a bounded timeout so we can observe stopEvent_.
-        OVERLAPPED ov{};
-        ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        BOOL connected = ConnectNamedPipe(pipe, &ov);
-        if (!connected && GetLastError() == ERROR_IO_PENDING) {
-            DWORD r = WaitForSingleObject(ov.hEvent, 1000);
-            if (r != WAIT_OBJECT_0) CancelIoEx(pipe, &ov);
-            connected = (r == WAIT_OBJECT_0);
+        OVERLAPPED connect{};
+        connect.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!connect.hEvent) {
+            CloseHandle(pipe);
+            return;
         }
-        CloseHandle(ov.hEvent);
+        DWORD bytes = 0;
+        bool connected = ConnectNamedPipe(pipe, &connect) ||
+                         GetLastError() == ERROR_PIPE_CONNECTED ||
+                         WaitForPipeIO(pipe, connect, stopEvent_, INFINITE, bytes);
 
         if (connected) {
             holder_->ExpireIfNeeded();
-            // Pull model: hand the current blob (if any) to the client.
-            std::vector<uint8_t> blob = holder_->GetBlob();
-            std::vector<uint8_t> frame;
-            frame.resize(frame::kHeaderSize + blob.size());
+            uint32_t sequence = 0;
+            auto blob = holder_->GetBlob(sequence);
+            std::vector<uint8_t> frame(frame::kHeaderSize + blob.size());
             uint8_t* h = frame.data();
-            uint32_t magic = frame::kMagic;
-            memcpy(h, &magic, 4);
+            frame::WriteU32(h, frame::kMagic);
             h[4] = blob.empty() ? (uint8_t)frame::Type::Empty : (uint8_t)frame::Type::Password;
-            frame::WriteU32(h + 5, 0 /*seq*/);
+            frame::WriteU32(h + 5, sequence);
             frame::WriteU32(h + 9, (uint32_t)blob.size());
             if (!blob.empty()) memcpy(h + frame::kHeaderSize, blob.data(), blob.size());
 
-            DWORD written = 0;
-            if (!WriteFile(pipe, frame.data(), (DWORD)frame.size(), &written, nullptr))
-                Log(LogLevel::Warn, "pipe: 写入失败 (%d)", GetLastError());
-            FlushFileBuffers(pipe);
-
-            // Wait for the CP's ACK (type 0x02) and zeroize immediately on receipt.
-            if (!blob.empty()) {
-                BYTE ack[frame::kHeaderSize];
-                DWORD got = 0;
-                if (ReadFile(pipe, ack, sizeof(ack), &got, nullptr) &&
-                    got >= 5 && ack[4] == (uint8_t)frame::Type::Ack) {
-                    holder_->Clear();
-                    Log(LogLevel::Info, "pipe: 收到 ACK，密码已销毁");
+            OVERLAPPED write{};
+            write.hEvent = connect.hEvent;
+            ResetEvent(write.hEvent);
+            bool sent = WriteFile(pipe, frame.data(), (DWORD)frame.size(), &bytes, &write) ||
+                        WaitForPipeIO(pipe, write, stopEvent_, 2000, bytes);
+            if (sent) {
+                OVERLAPPED read{};
+                read.hEvent = connect.hEvent;
+                ResetEvent(read.hEvent);
+                BYTE reply[frame::kHeaderSize];
+                bool received = ReadFile(pipe, reply, sizeof(reply), &bytes, &read) ||
+                                WaitForPipeIO(pipe, read, stopEvent_, 2000, bytes);
+                if (received && bytes == sizeof(reply) && frame::ReadU32(reply) == frame::kMagic &&
+                    frame::ReadU32(reply + 9) == 0) {
+                    uint32_t replySeq = frame::ReadU32(reply + 5);
+                    if (reply[4] == (uint8_t)frame::Type::Ack)
+                        holder_->Acknowledge(replySeq);
+                    if (reply[4] == (uint8_t)frame::Type::LoginFailed)
+                        holder_->LoginFailed(replySeq);
                 }
             }
+            if (!blob.empty()) SecureZeroMemory(blob.data(), blob.size());
+            SecureZeroMemory(frame.data(), frame.size());
             DisconnectNamedPipe(pipe);
         }
+        CloseHandle(connect.hEvent);
         CloseHandle(pipe);
     }
 }
@@ -199,6 +249,7 @@ PipeServer::~PipeServer() { Stop(); }
 bool PipeServer::Start() {
     Stop();
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stopEvent_) return false;
     thread_ = CreateThread(nullptr, 0, &PipeServer::ThreadProc, this, 0, nullptr);
     return thread_ != nullptr;
 }
@@ -206,7 +257,7 @@ bool PipeServer::Start() {
 void PipeServer::Stop() {
     if (stopEvent_) SetEvent(stopEvent_);
     if (thread_) {
-        WaitForSingleObject(thread_, 5000);
+        WaitForSingleObject(thread_, INFINITE);
         CloseHandle(thread_);
         thread_ = nullptr;
     }

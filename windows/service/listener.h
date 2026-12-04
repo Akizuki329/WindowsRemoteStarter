@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace wrs {
 
@@ -19,7 +20,8 @@ struct ReversePassword {
 class IPasswordReceiver {
 public:
     virtual ~IPasswordReceiver() = default;
-    virtual void OnPassword(const ReversePassword& p) = 0;
+    virtual bool OnPassword(const ReversePassword& p) = 0;
+    virtual const char* LoginState() = 0;
 };
 
 class Listener {
@@ -27,9 +29,9 @@ public:
     Listener() = default;
     ~Listener();
 
-    // Start a worker thread serving on 0.0.0.0:port. Returns false on bind failure.
+    // Start a worker thread listening on the selected adapter addresses.
     // serviceStopEvent: optional; set when /api/v1/stop is received (stops the service).
-    bool Start(int port, const std::string& hostThumbprint, IPasswordReceiver* receiver,
+    bool Start(int port, const std::vector<std::string>& addresses, IPasswordReceiver* receiver,
                HANDLE serviceStopEvent = nullptr);
     void Stop();
     bool Running() const;
@@ -40,9 +42,10 @@ private:
 
     HANDLE thread_ = nullptr;
     HANDLE stopEvent_ = nullptr;
+    HANDLE readyEvent_ = nullptr;
     HANDLE serviceStopEvent_ = nullptr;
     int port_ = 0;
-    std::string thumbprint_;
+    std::vector<std::string> addresses_;
     IPasswordReceiver* receiver_ = nullptr;
 };
 

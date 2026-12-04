@@ -17,6 +17,7 @@
 #include <openssl/pem.h>
 
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -96,6 +97,28 @@ bool ReadHttpRequest(SSL* ssl, std::string& request) {
     return true;
 }
 
+int VerifyNasPeer(int verified, X509_STORE_CTX* store) {
+    if (!verified || X509_STORE_CTX_get_error_depth(store) != 0) return verified;
+    X509* leaf = X509_STORE_CTX_get_current_cert(store);
+    FILE* file = _wfopen((GetDataDirectory() + L"\\nas-control.sha256").c_str(), L"rb");
+    char expected[65]{};
+    size_t size = file ? fread(expected, 1, sizeof(expected), file) : 0;
+    if (file) fclose(file);
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    unsigned char* der = nullptr;
+    int derLength = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(leaf), &der);
+    bool hashed = derLength > 0 && EVP_Digest(der, derLength, digest, &length, EVP_sha256(), nullptr);
+    OPENSSL_free(der);
+    if (size == 64 && hashed && length == 32) {
+        char actual[65]{};
+        for (unsigned int i = 0; i < length; ++i) snprintf(actual + i*2, 3, "%02x", digest[i]);
+        if (CRYPTO_memcmp(actual, expected, 64) == 0) return 1;
+    }
+    X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+}
+
 // Build the server SSL_CTX from %ProgramData%\WRS\*.pem (loaded once).
 SSL_CTX* LoadSslCtx() {
     std::wstring dir = GetDataDirectory();
@@ -125,7 +148,7 @@ SSL_CTX* LoadSslCtx() {
         SSL_CTX_free(ctx); return nullptr;
     }
     // Require + verify the client (NAS) certificate against the private CA.
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, VerifyNasPeer);
     return ctx;
 }
 
@@ -179,8 +202,8 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
                 } else if (rp.cmd_id.empty() || rp.password.empty()) {
                     responseBody = "{\"cmd_id\":\"" + JsonEscape(rp.cmd_id) + "\",\"status\":2}";
                 } else {
-                    if (receiver) receiver->OnPassword(rp);
-                    responseBody = "{\"cmd_id\":\"" + JsonEscape(rp.cmd_id) + "\",\"status\":0}";
+                    int ack = receiver && receiver->OnPassword(rp) ? 0 : 2;
+                    responseBody = "{\"cmd_id\":\"" + JsonEscape(rp.cmd_id) + "\",\"status\":" + std::to_string(ack) + "}";
                 }
                 statusCode = 200;
             } else {
@@ -216,7 +239,8 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
             }
         } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/ping") != std::string::npos) {
             statusCode = 200;
-            responseBody = "{\"ok\":true}";
+            responseBody = std::string("{\"ok\":true,\"login_state\":\"") +
+                           (receiver ? receiver->LoginState() : "unknown") + "\"}";
         } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/stop") != std::string::npos) {
             std::string cmdId;
             long long ts = 0;
@@ -296,7 +320,7 @@ DWORD WINAPI Listener::ThreadProc(LPVOID p) {
 
 void Listener::Run() {
     WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
 
     SSL_CTX* ctx = LoadSslCtx();
     if (!ctx) {
@@ -305,47 +329,44 @@ void Listener::Run() {
         return;
     }
 
-    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (ls == INVALID_SOCKET) {
-        Log(LogLevel::Error, "listener: socket 失败");
-        SSL_CTX_free(ctx);
-        WSACleanup();
-        return;
+    std::vector<SOCKET> sockets;
+    for (const auto& ip : addresses_) {
+        if (sockets.size() == FD_SETSIZE) break;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((u_short)port_);
+        if (InetPtonA(AF_INET, ip.c_str(), &addr.sin_addr) != 1) continue;
+        SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (ls == INVALID_SOCKET) continue;
+        BOOL exclusive = TRUE;
+        setsockopt(ls, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+        if (bind(ls, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR ||
+            listen(ls, SOMAXCONN) == SOCKET_ERROR) {
+            Log(LogLevel::Error, "listener: bind/listen %s:%d 失败 (%d)", ip.c_str(), port_, WSAGetLastError());
+            closesocket(ls);
+            continue;
+        }
+        sockets.push_back(ls);
+        Log(LogLevel::Info, "listener: 监听 https://%s:%d (OpenSSL)", ip.c_str(), port_);
     }
 
-    BOOL reuse = TRUE;
-    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons((u_short)port_);
-    if (bind(ls, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR ||
-        listen(ls, SOMAXCONN) == SOCKET_ERROR) {
-        Log(LogLevel::Error, "listener: bind/listen :%d 失败 (%d)", port_, WSAGetLastError());
-        closesocket(ls);
-        SSL_CTX_free(ctx);
-        WSACleanup();
-        return;
-    }
-    Log(LogLevel::Info, "listener: 监听 https://0.0.0.0:%d (OpenSSL)", port_);
-
-    while (WaitForSingleObject(stopEvent_, 0) != WAIT_OBJECT_0) {
+    if (!sockets.empty()) SetEvent(readyEvent_);
+    while (!sockets.empty() && WaitForSingleObject(stopEvent_, 0) != WAIT_OBJECT_0) {
         fd_set fds;
         FD_ZERO(&fds);
-        FD_SET(ls, &fds);
-        timeval tv{ 0, 300000 }; // 300 ms
+        for (SOCKET ls : sockets) FD_SET(ls, &fds);
+        timeval tv{0, 300000};
         int sel = select(0, &fds, nullptr, nullptr, &tv);
         if (sel == SOCKET_ERROR) break;
-        if (sel == 0) continue;
-        if (!FD_ISSET(ls, &fds)) continue;
-
-        SOCKET c = accept(ls, nullptr, nullptr);
-        if (c == INVALID_SOCKET) continue;
-        HandleConnection(c, ctx, receiver_, serviceStopEvent_);
+        for (SOCKET ls : sockets) {
+            if (!FD_ISSET(ls, &fds) || WaitForSingleObject(stopEvent_, 0) == WAIT_OBJECT_0) continue;
+            SOCKET client = accept(ls, nullptr, nullptr);
+            if (client != INVALID_SOCKET) HandleConnection(client, ctx, receiver_, serviceStopEvent_);
+        }
     }
 
-    closesocket(ls);
+    for (SOCKET ls : sockets) closesocket(ls);
     SSL_CTX_free(ctx);
     WSACleanup();
     Log(LogLevel::Info, "listener: 已停止");
@@ -353,23 +374,31 @@ void Listener::Run() {
 
 Listener::~Listener() { Stop(); }
 
-bool Listener::Start(int port, const std::string& /*hostThumbprint*/, IPasswordReceiver* receiver,
+bool Listener::Start(int port, const std::vector<std::string>& addresses, IPasswordReceiver* receiver,
                      HANDLE serviceStopEvent) {
     Stop();
     port_ = port;
+    addresses_ = addresses;
     receiver_ = receiver;
     serviceStopEvent_ = serviceStopEvent;
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    thread_ = CreateThread(nullptr, 0, ThreadProc, this, 0, nullptr);
-    if (!thread_) return false;
-    Sleep(100);
-    return true;
+    readyEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (stopEvent_ && readyEvent_) {
+        thread_ = CreateThread(nullptr, 0, ThreadProc, this, 0, nullptr);
+        if (thread_) {
+            HANDLE events[] = {readyEvent_, thread_};
+            if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0)
+                return true;
+        }
+    }
+    Stop();
+    return false;
 }
 
 void Listener::Stop() {
     if (stopEvent_) SetEvent(stopEvent_);
     if (thread_) {
-        WaitForSingleObject(thread_, 3000);
+        WaitForSingleObject(thread_, INFINITE);
         CloseHandle(thread_);
         thread_ = nullptr;
     }
@@ -377,11 +406,15 @@ void Listener::Stop() {
         CloseHandle(stopEvent_);
         stopEvent_ = nullptr;
     }
+    if (readyEvent_) {
+        CloseHandle(readyEvent_);
+        readyEvent_ = nullptr;
+    }
     receiver_ = nullptr;
 }
 
 bool Listener::Running() const {
-    return thread_ != nullptr;
+    return thread_ && WaitForSingleObject(thread_, 0) == WAIT_TIMEOUT;
 }
 
 } // namespace wrs

@@ -3,8 +3,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <sddl.h>
 #include <wincrypt.h>
 #include <iphlpapi.h>
+#include <algorithm>
+#include <utility>
+#include <netioapi.h>
 #include <cwchar>
 #include <cstdarg>
 #include <mutex>
@@ -14,6 +18,30 @@
 #pragma comment(lib, "crypt32.lib")
 
 namespace wrs {
+
+bool WriteProtectedFile(const std::wstring& path, const std::string& text, bool replace) {
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr))
+        return false;
+    SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
+    auto temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                std::to_wstring(GetTickCount64()) + L".tmp";
+    HANDLE h = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    LocalFree(descriptor);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(h, text.data(), (DWORD)text.size(), &written, nullptr) &&
+              written == text.size() && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (ok && MoveFileExW(temp.c_str(), path.c_str(), (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
+        return true;
+    DeleteFileW(temp.c_str());
+    return false;
+}
+
+
 
 // ---------------------------------------------------------------------------
 // string conversion
@@ -78,44 +106,61 @@ bool Base64Decode(std::string_view b64, std::vector<uint8_t>& out) {
 // ---------------------------------------------------------------------------
 // MAC address
 // ---------------------------------------------------------------------------
-std::string GetPrimaryMacAddress() {
-    ULONG bufLen = 0;
-    if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, nullptr, &bufLen) != ERROR_BUFFER_OVERFLOW)
-        return {};
-    std::vector<BYTE> buf(bufLen);
-    auto* addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
-    if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, addrs, &bufLen) != NO_ERROR)
-        return {};
+namespace {
 
-    for (auto* a = addrs; a; a = a->Next) {
-        if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;      // loopback
-        if (a->OperStatus != IfOperStatusUp) continue;             // only up adapters
-        if (a->PhysicalAddressLength != 6) continue;               // Ethernet/Wi-Fi only
-        bool allZero = true;
-        for (ULONG i = 0; i < 6; ++i) if (a->PhysicalAddress[i] != 0) { allZero = false; break; }
-        if (allZero) continue;
-        char mac[18];
-        std::snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
-                      a->PhysicalAddress[0], a->PhysicalAddress[1], a->PhysicalAddress[2],
-                      a->PhysicalAddress[3], a->PhysicalAddress[4], a->PhysicalAddress[5]);
-        return mac;
-    }
-    return {};
+std::string FormatMac(const BYTE* bytes, ULONG length) {
+    if (length != 6 || (bytes[0] & 1) ||
+        std::all_of(bytes, bytes + length, [](BYTE byte) { return byte == 0; }))
+        return {};
+    char mac[18];
+    std::snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                  bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+    return mac;
 }
 
-std::vector<std::string> GetLocalIPv4s() {
+} // namespace
+
+std::vector<NetworkAdapter> GetPhysicalAdapters() {
+    std::vector<NetworkAdapter> out;
+    MIB_IF_TABLE2* table = nullptr;
+    if (GetIfTable2(&table) != NO_ERROR) return out;
+    for (ULONG i = 0; i < table->NumEntries; ++i) {
+        const auto& row = table->Table[i];
+        if (row.OperStatus != IfOperStatusUp || row.MediaConnectState == MediaConnectStateDisconnected)
+            continue;
+        if (!row.InterfaceAndOperStatusFlags.HardwareInterface ||
+            row.InterfaceAndOperStatusFlags.FilterInterface ||
+            (row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211)) continue;
+        auto mac = FormatMac(row.PermanentPhysicalAddress, row.PhysicalAddressLength);
+        if (mac.empty()) mac = FormatMac(row.PhysicalAddress, row.PhysicalAddressLength);
+        if (!mac.empty()) out.push_back({row.Alias, std::move(mac)});
+    }
+    FreeMibTable(table);
+    return out;
+}
+
+std::vector<std::string> GetLocalIPv4s(const std::string& mac) {
     std::vector<std::string> out;
-    ULONG bufLen = 0;
-    if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
-                             nullptr, nullptr, &bufLen) != ERROR_BUFFER_OVERFLOW)
-        return out;
-    std::vector<BYTE> buf(bufLen);
-    auto* addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
-    if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
-                             nullptr, addrs, &bufLen) != NO_ERROR)
-        return out;
+    if (mac.empty()) return out;
+    ULONG bufLen = 15000;
+    std::vector<BYTE> buf;
+    IP_ADAPTER_ADDRESSES* addrs = nullptr;
+    ULONG result;
+    do {
+        buf.resize(bufLen);
+        addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+        result = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
+                                      nullptr, addrs, &bufLen);
+    } while (result == ERROR_BUFFER_OVERFLOW);
+    if (result != NO_ERROR) return out;
     for (auto* a = addrs; a; a = a->Next) {
         if (a->OperStatus != IfOperStatusUp) continue;
+        MIB_IF_ROW2 row{};
+        row.InterfaceLuid = a->Luid;
+        if (GetIfEntry2(&row) != NO_ERROR) continue;
+        auto adapterMac = FormatMac(row.PermanentPhysicalAddress, row.PhysicalAddressLength);
+        if (adapterMac.empty()) adapterMac = FormatMac(row.PhysicalAddress, row.PhysicalAddressLength);
+        if (adapterMac != mac) continue;
         for (auto* ua = a->FirstUnicastAddress; ua; ua = ua->Next) {
             auto* sa = ua->Address.lpSockaddr;
             if (!sa || sa->sa_family != AF_INET) continue;
@@ -127,6 +172,7 @@ std::vector<std::string> GetLocalIPv4s() {
             }
         }
     }
+    std::sort(out.begin(), out.end());
     return out;
 }
 

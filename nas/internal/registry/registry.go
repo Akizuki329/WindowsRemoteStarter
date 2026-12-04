@@ -32,6 +32,7 @@ var (
 
 // PersistedEntry 持久化的主机记录（仅非敏感信息：显示与反向下发选路用）。
 type PersistedEntry struct {
+	PublicKey   string    `json:"public_key,omitempty"`
 	MAC         string    `json:"mac"`
 	Hostname    string    `json:"hostname"`
 	OSInfo      string    `json:"os"`
@@ -70,6 +71,7 @@ type NetworkInfo struct {
 
 // Entry 一台主机的运行时信息（全部来自报备）。
 type Entry struct {
+	publicKey   string
 	mu          sync.RWMutex
 	MAC         string // 规范化 MAC（= 客户端证书 CN）
 	State       State
@@ -110,6 +112,29 @@ func (r *Registry) Get(mac string) *Entry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.entries[config.NormalizeMAC(mac)]
+}
+
+func (e *Entry) IdentityKey() string {
+	if e == nil {
+		return ""
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.publicKey
+}
+
+// Bind is called under the API identity lock after checking the existing binding.
+func (r *Registry) Bind(mac, key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.entries[mac]
+	if e == nil {
+		e = &Entry{MAC: mac, State: StateOffline}
+		r.entries[mac] = e
+	}
+	e.mu.Lock()
+	e.publicKey = key
+	e.mu.Unlock()
 }
 
 // Register 主机报备：首次见到动态建档，之后更新信息并置为在线。
@@ -241,6 +266,7 @@ func (r *Registry) Snapshot() []PersistedEntry {
 		e.mu.RLock()
 		out = append(out, PersistedEntry{
 			MAC:         e.MAC,
+			PublicKey:   e.publicKey,
 			Hostname:    e.Hostname,
 			OSInfo:      e.OSInfo,
 			IPs:         append([]string(nil), e.IPs...),
@@ -268,6 +294,7 @@ func (r *Registry) Restore(list []PersistedEntry) {
 		}
 		e := &Entry{
 			MAC:         mac,
+			publicKey:   p.PublicKey,
 			State:       StateOffline,
 			Hostname:    p.Hostname,
 			OSInfo:      p.OSInfo,

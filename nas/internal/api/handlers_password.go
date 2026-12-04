@@ -13,6 +13,8 @@ import (
 
 // handlePassword 密码下发：在线立即反向下发（mTLS）；离线/失败转暂存。
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
 	mac := config.NormalizeMAC(r.PathValue("mac"))
 	var body struct {
 		Username string `json:"username"`
@@ -49,7 +51,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		}
 		var lastErr error
 		for _, addr := range addrs {
-			status, err := s.pusher.SendPassword(addr, msg)
+			status, err := s.pusher.ForHost(mac, e.IdentityKey()).SendPassword(addr, msg)
 			if err == nil && status == pusher.AckOK {
 				s.NoteCmd(cmdID, "ack_ok", mac)
 				writeJSON(w, http.StatusOK, map[string]any{
@@ -111,6 +113,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 // flushQueued 主机上线（报备/心跳）后取出暂存密码并补发。
 func (s *Server) flushQueued(mac string) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
 	p := s.queue.Take(mac)
 	if p == nil {
 		return
@@ -138,7 +142,7 @@ func (s *Server) flushQueued(mac string) {
 	}
 	// 多网卡 fallback：依次尝试所有候选地址
 	for _, a := range e.ListenAddrs() {
-		status, err := s.pusher.SendPassword(a, msg)
+		status, err := s.pusher.ForHost(mac, e.IdentityKey()).SendPassword(a, msg)
 		if err == nil && status == pusher.AckOK {
 			s.NoteCmd(p.CmdID, "ack_ok", mac)
 			return

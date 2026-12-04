@@ -10,11 +10,11 @@
 
 namespace wrs::crypto {
 
-// Callback that submits the CSR to the NAS (HTTP long-poll) and, once approved,
-// fills certPem/caPem. Returns true only when a certificate was obtained.
+// Submit the CSR to the NAS and populate certPem/caPem on success.
 using EnrollSubmitFn = std::function<bool(const std::string& csrPem,
                                           std::string& certPem,
                                           std::string& caPem,
+                                          std::string& controlKey,
                                           std::string& err)>;
 
 // Generate an ECDSA P-256 key pair + PKCS#10 CSR (CN=<mac>, IP SANs), submit it via
@@ -36,8 +36,8 @@ bool DeleteHostCertificate(const std::string& mac);
 // (not expired); used by the service state machine to decide enroll vs. register.
 bool HasValidHostCertificate(const std::string& mac);
 
-// True if the OpenSSL listener PEM files (host-cert/host-key/ca) exist in the data dir.
-bool HasListenerPemFiles();
+// Checks the saved listener PEM files and verifies the certificate covers the selected adapter.
+bool HasListenerCertificate(const std::string& mac);
 
 // Extract the base64 DER body from a PEM blob ("-----BEGIN X-----" ... "-----END X-----").
 std::string PemToBase64(const std::string& pem, const char* label);

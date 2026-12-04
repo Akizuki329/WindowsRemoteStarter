@@ -1,13 +1,13 @@
 # 远程开机与自动登录系统 — 设计文档
 
-- 文档版本：v0.2（证书审批 + mTLS 架构）
+- 文档版本：v0.2（自动签发 + mTLS 架构）
 - 关联文档：README（远程开机与自动登录系统 — 需求文档）
 - 状态：已实现 NAS 侧 + 前端（v0.2）
 - 目标平台：NAS（Docker，x86_64/aarch64）+ 目标主机 Windows 11（23H2 及以上）
 
 > **v0.2 变更说明**（相对 v0.1 草案）：
 > 1. 主机信息改为**完全动态**：主机开机后主动向 NAS 域名报备，NAS 动态建档驻留内存，配置文件不再包含任何主机信息。
-> 2. 认证机制改为**审批制 + mTLS**：主机首次开机经 GUI 发起证书申请（CSR），管理员在前端批准后 NAS 用私有 CA 签发主机证书；此后主机与 NAS 的所有通信（报备/心跳/反向密码下发）均走 mTLS 双向证书认证，不再使用预共享令牌。
+> 2. 主机首次启动时，服务通过受信任的 HTTPS 提交 CSR。NAS 校验后直接签发证书。报备、心跳和反向下发使用 mTLS。
 > 3. 反向下发协议由自定义帧 + AES-GCM 改为标准 **HTTPS + mTLS**（主机侧建议 HTTP.SYS 承载）。
 > 4. 前端与 NAS 的通信可选用 Let's Encrypt 证书（需公网域名），或继续使用私有 CA 证书 + 浏览器信任。
 
@@ -59,7 +59,7 @@ flowchart LR
         CP[凭据提供程序 C++ COM<br/>LogonUI 加载]
         SVC <-->|命名管道<br/>ACL + DPAPI 密文| CP
     end
-    SVC -->|2. 证书申请→审批→签发| NAS
+    SVC -->|2. 证书申请→自动签发| NAS
     SVC <-->|3. 报备 / 4. 心跳<br/>mTLS 双向证书认证| NAS
     NAS -->|5. 反向下发 HTTPS + mTLS| SVC
     CP -->|6. 自动提交凭据| WINLOGON[Winlogon / LSA]
@@ -80,11 +80,11 @@ flowchart TD
 
 | 编号 | 数据流 | 通道 | 保护措施 |
 |---|---|---|---|
-| D1 | 前端 → NAS：亮机命令 / 密码下发 / 审批操作 | HTTPS | TLS（私有 CA 或 Let's Encrypt 证书）+ Basic Auth |
+| D1 | 前端 → NAS：亮机命令 / 密码下发 / 主机状态刷新 | HTTPS | TLS（私有 CA 或 Let's Encrypt 证书）+ Basic Auth |
 | D2 | NAS → 主机：WOL 魔术包 | UDP 9 | 无（标准协议，局域网内） |
-| D3 | 主机 → NAS：证书申请（首次） | HTTPS | 首次 TOFU（先信任后验证），签发后经链校验 |
+| D3 | 主机 → NAS：证书申请（首次） | HTTPS | 验证 NAS HTTPS 证书 |
 | D4 | 主机 ↔ NAS：报备 / 心跳 | HTTPS + mTLS | 双向证书认证（主机证书由 NAS 私有 CA 签发） |
-| D5 | NAS → 主机：密码反向下发 | HTTPS + mTLS | 双向证书认证；NAS 验证主机证书链与 IP SAN |
+| D5 | NAS → 主机：密码反向下发 | HTTPS + mTLS | 双向证书认证；NAS 验证主机证书链、主机专属名称与已绑定的公钥 |
 | D6 | 服务 → CP：密码传递 | 命名管道 | 管道 ACL + DPAPI（SYSTEM 范围）密文 |
 
 ## 3. 技术选型与决策记录（ADR）
@@ -101,14 +101,14 @@ flowchart TD
 - 服务 → CP 的命名管道传输使用 DPAPI（CRYPTPROTECT_LOCAL_MACHINE，SYSTEM 范围）在内存中加密为 blob；服务与 CP 均运行在 SYSTEM 上下文，可直接互解。
 - 所有明文/密文缓冲区在消费确认后使用 `RtlSecureZeroMemory` 清零销毁，并辅以 TTL 兜底（见 §5.6）。
 
-### ADR-003 通信协议：证书审批制 + mTLS 双向认证
+### ADR-003 通信协议：自动签发 + mTLS 双向认证
 
-- 主机首次开机：生成密钥对与 CSR（CN=主机 MAC），向 NAS 域名发起证书申请（每 3s 重试直至应答）；管理员在前端批准后，NAS 用私有 CA 签发主机证书并下发（含 CA 链）。
+- 主机首次开机：生成密钥对与 CSR（CN=主机 MAC），向 NAS 域名发起证书申请（每 3s 重试直至应答）；NAS 校验主机公钥后立即使用私有 CA 签发主机证书并下发 CA 链。
 - 主机保存证书后，报备/心跳/反向密码下发全部走 **mTLS**：主机验证 NAS 证书（信任锚为下发的 CA），NAS 验证主机证书（信任锚为私有 CA），主机证书 CN 即主机身份。
 - 每 60s 心跳确认 NAS 在线；NAS 失联（连续 2 次心跳失败）则关闭监听并回到报备步骤。
 - 反向下发为标准 HTTPS（`POST https://<主机IP>:<端口>/api/v1/password`），主机侧建议用 HTTP.SYS 承载（`clientcertnegotiation=enable`），免去自定义帧与手工 schannel。
 - 优势：零配置（主机侧无任何预置密钥）、防冒充（无合法证书的设备连 TLS 层都过不去）、协议标准化。
-- 安全边界：首次申请为 TOFU（先信任后验证），批准后主机立即校验签发的证书链与 CN 才正式入网。
+- 首次申请验证 NAS 的 HTTPS 证书，收到主机证书后校验证书链与 CN。
 
 ### ADR-004 前端认证：Basic Auth + HTTPS
 
@@ -134,10 +134,10 @@ flowchart TD
 nas/
 ├── cmd/server/main.go        # 入口：加载配置、启动 HTTPS、启动后台任务
 ├── internal/config/          # 配置加载（YAML/JSON + 环境变量覆盖）
-├── internal/api/             # HTTP 处理器 + 中间件（Basic Auth、mTLS、长轮询审批）
+├── internal/api/             # HTTP 处理器 + 中间件（Basic Auth、mTLS、自动签发）
 ├── internal/registry/        # 主机注册表：内存动态建档 + TTL 清理
 ├── internal/ca/              # 私有 CA：加载、CSR 校验、主机证书签发、证书池
-├── internal/enrollment/      # 证书申请审批队列（pending/approved/rejected）
+├── internal/enrollment/      # 诊断工具的证书申请客户端
 ├── internal/wol/             # WOL 魔术包构造与发送（UDP）
 ├── internal/pusher/          # 反向密码下发客户端（mTLS HTTPS）
 ├── internal/passwordq/       # 密码暂存队列：主机离线时暂存，TTL 过期销毁
@@ -170,10 +170,10 @@ Entry {
 - 亮机（wake）即使主机从未报备也可标记 PendingOnline 建档，便于前端观察唤醒进度。
 - 内存驻留：NAS 重启即清空，主机重新报备自动重建（符合"驻留内存"要求）。
 
-### 4.3 证书审批与签发（ca + enrollment）
+### 4.3 证书签发
 
-- 审批队列（内存）：`Submit`（幂等：同 CSR 复用，CSR 变化重建）、`Approve`（签发并唤醒长连接）、`Reject`、`Sweep`（1 小时后清理已处理记录，pending 保留）。
-- 签发：`SignHostCSR`——校验 CSR 签名与 CN（=MAC，大小写不敏感）；SAN 沿用 CSR 内容（无 IP SAN 时用申请负载中的 IP 兜底）；证书同时具备客户端/服务端用途；有效期 `host_cert_validity_s`（默认 1 年）。
+- NAS 在申请请求内检查已绑定的公钥并校验 MAC 与 CSR，成功时返回新签发的证书。
+- 签发：`SignHostCSR`——校验 CSR 签名与 CN（=MAC，大小写不敏感）；SAN 由 NAS 按 MAC 生成，反向连接同时验证已绑定的公钥；证书同时具备客户端/服务端用途；有效期 `host_cert_validity_s`（默认 1 年）。
 
 ### 4.4 WOL 模块
 
@@ -191,7 +191,7 @@ Entry {
 
 ### 4.6 前端状态推送
 
-- 前端每 2s 轮询 `GET /api/v1/hosts` 与 `GET /api/v1/hosts/enrollments`（主机状态 + 待审批列表），与 Basic Auth 兼容，简单可靠。
+- 前端每 2s 轮询 `GET /api/v1/hosts`。主动刷新主机时，NAS 通过反向 mTLS 探测读取 Windows 会话状态。
 - 主机列表采用局部更新策略：状态变化只更新卡片文本，不重建密码输入表单（避免输入焦点丢失）。
 - 预留 SSE（`GET /api/v1/events`）升级点。
 
@@ -203,12 +203,11 @@ server:
   tls_cert: "/certs/nas.crt"   # NAS 服务器证书（私有 CA 或 Let's Encrypt 签发）
   tls_key: "/certs/nas.key"
 ca:
-  cert: "/certs/ca.crt"        # 私有 CA：审批签发主机证书 + mTLS 信任锚
+  cert: "/certs/ca.crt"        # 私有 CA：签发主机证书 + mTLS 信任锚
   key: "/certs/ca.key"
 auth:
   users:                       # 前端 Basic Auth（bcrypt 哈希）
     admin: "$2a$10$..."
-enroll_timeout_s: 60           # 申请长连接等待审批窗口
 host_cert_validity_s: 31536000 # 主机证书有效期（默认 1 年）
 wake_timeout_s: 300
 password_ttl_s: 300
@@ -222,10 +221,7 @@ heartbeat_interval_s: 60
 
 | 方法 | 路径 | 认证 | 说明 |
 |---|---|---|---|
-| POST | /api/v1/hosts/enroll | 无（TOFU） | 主机证书申请（长轮询等审批） |
-| GET | /api/v1/hosts/enrollments | Basic Auth | 待审批列表 |
-| POST | /api/v1/hosts/enrollments/{mac}/approve | Basic Auth | 批准：签发主机证书并下发 |
-| POST | /api/v1/hosts/enrollments/{mac}/reject | Basic Auth | 拒绝 |
+| POST | /api/v1/hosts/enroll | 首次绑定公钥 | 主机证书即时签发 |
 | POST | /api/v1/hosts/register | mTLS（主机证书） | 主机报备（动态建档） |
 | POST | /api/v1/hosts/{mac}/heartbeat | mTLS（主机证书） | 心跳保活 |
 | GET | /api/v1/hosts | Basic Auth | 主机列表 + 状态 |
@@ -284,7 +280,7 @@ stateDiagram-v2
     REGISTERING --> REGISTERED: 收到正确应答
 ```
 
-- **ENROLLING**（首次开机）：生成 ECDSA 密钥对 + CSR（CN=MAC，IP SAN=本机 IP），向 NAS 域名 `POST /api/v1/hosts/enroll`（长轮询，TOFU 跳过首次证书验证）；获批后校验签发的证书链与 CN，保存到 Windows 证书库（LocalMachine\My），CA 存入受信任根。
+- **ENROLLING**（首次开机）：生成 ECDSA 密钥对 + CSR（CN=MAC，IP SAN=本机 IP），向 NAS 域名 `POST /api/v1/hosts/enroll`（验证 NAS HTTPS 证书）；签发后校验证书链与 CN，保存到 Windows 证书库（LocalMachine\My），CA 存入受信任根。
 - **REGISTERING**：凭客户端证书以 mTLS `POST /api/v1/hosts/register`，负载含主机各项信息与网络信息（§9.2）。每 3s 固定重试，直至收到 `ok:true` 应答。
 - **REGISTERED**：
   - 启动监听：HTTP.SYS 承载 `https://0.0.0.0:15888`（默认，可配置），绑定主机证书并 `clientcertnegotiation=enable`，等待 NAS 反向密码下发。
@@ -461,7 +457,7 @@ windows/credential-provider/
 |---|---|---|---|
 | 私有 CA（ca.crt/ca.key） | 部署时 `gen-certs.sh` 生成 | 仅存 NAS；ca.crt 随主机证书下发 | 长期；泄露需全部重签 |
 | 主机密钥对 + CSR | 主机首次开机生成（ECDSA P-256） | CSR 经申请接口上传 | 私钥仅存主机证书库 |
-| 主机证书 | NAS 审批后签发（CN=MAC，SAN=IP） | 申请长连接下发 | 默认 1 年，过期重新申请 |
+| 主机证书 | NAS 校验主机公钥后签发（CN=MAC，SAN 为主机专属名称） | 申请响应下发 | 默认 1 年，过期重新申请 |
 | NAS 服务器证书 | 私有 CA 或 Let's Encrypt 签发 | 部署配置 | 按证书有效期轮换 |
 | Basic Auth 凭据哈希 | 部署时 bcrypt 生成 | NAS 配置 | 长期，可轮换 |
 | DPAPI 本地机器密钥 | Windows 系统托管 | 无需分发 | 随系统 |
@@ -479,16 +475,12 @@ sequenceDiagram
     participant W as Windows 服务(Session 0)
 
     Note over W: 主机开机，服务自启，本地无证书
-    loop 每 3s 重试直至审批
-        W->>N: POST /enroll {mac, hostname, csr_pem, ips}（长轮询）
-        Note over N: 申请进入待审批队列
-        U->>N: 前端点「批准」
-        N-->>W: 200 {cert_pem, ca_pem}（签发的主机证书 + CA 链）
-    end
+    W->>N: POST /enroll {mac, csr_pem, ips}
+    N-->>W: 200 {cert_pem, ca_pem}
     W->>W: 校验证书链与 CN → 保存到 Windows 证书库
     W->>N: POST /register（mTLS 客户端证书）{mac, 主机信息, 网络信息}
     N-->>W: 200 {ok, heartbeat_interval_s}
-    Note over W: 开启 HTTP.SYS mTLS 监听 + 心跳线程
+    Note over W: 在所选网卡地址上开启 mTLS 监听并发送心跳
     Note over N: 主机动态建档 → Online
 ```
 
@@ -537,14 +529,13 @@ sequenceDiagram
 
 ## 9. 接口协议明细
 
-> 完整协议定义见 [docs/https-api.md](https-api.md)（v2，证书审批 + mTLS 架构）。本节仅列与架构强相关的要点。
+> 完整协议定义见 [docs/https-api.md](https-api.md)（v2，自动签发 + mTLS 架构）。本节仅列与架构强相关的要点。
 
 ### 9.1 接口分类
 
 | 分类 | 接口 | 认证 |
 |---|---|---|
-| 证书申请 | POST /api/v1/hosts/enroll（长轮询） | 无（TOFU） |
-| 审批 | GET /enrollments、POST /enrollments/{mac}/approve\|reject | Basic Auth |
+| 证书申请 | POST /api/v1/hosts/enroll | 首次绑定公钥 |
 | 主机侧 | POST /register、POST /{mac}/heartbeat | mTLS（主机证书，CN=MAC） |
 | 管理 | GET /hosts、POST /{mac}/wake、POST /{mac}/password、GET /{mac}/status | Basic Auth |
 | 健康 | GET /healthz | 无 |
@@ -578,7 +569,7 @@ sequenceDiagram
 | 2003 | 密码下发失败（主机 ACK 非 0） |
 | 2004 | 主机离线，密码已暂存（预留） |
 | 2005 | 参数错误 / 认证失败 |
-| 2006 | 证书申请未获批准 |
+| 2006 | 证书申请授权失败 |
 
 ### 9.5 默认常量汇总
 
@@ -604,8 +595,8 @@ sequenceDiagram
 | T1 | 网络窃听 | 局域网嗅探密码 | 前端→NAS 走 TLS；NAS↔主机全程 mTLS；无明文网络传输 |
 | T2 | 冒充主机 | 伪造报备抢占会话 | 主机接口强制 mTLS：无 NAS 私有 CA 签发证书的设备连 TLS 握手都过不去 |
 | T3 | 冒充 NAS（反向下发） | 伪造连接下发假密码 | 主机监听端口 `clientcertnegotiation=enable`：NAS 必须出示受信证书；应用层校验 ts 防重放 + cmd_id 幂等 |
-| T4 | 冒充 NAS（报备/申请应答） | 伪造应答骗走主机信息 | 主机凭下发的 CA 验证 NAS 证书；首次申请 TOFU 仅在无历史证书时允许 |
-| T5 | 审批劫持 | 攻击者抢先提交 CSR | 前端人工核对申请中的 MAC/主机名后再批准；批准即签发绑定该 MAC 的证书 |
+| T4 | 冒充 NAS（报备/申请应答） | 伪造应答骗走主机信息 | 主机验证 NAS HTTPS 证书后提交 CSR，报备使用私有 CA 验证 NAS |
+| T5 | 未授权证书申请 | 非授权主机提交 CSR | NAS 检查主机公钥绑定，客户端验证 NAS HTTPS 证书 |
 | T6 | 管道窥探 | 其他进程读取密码 | 管道 ACL（SYSTEM 全权/Admins 只读）+ 管体内为 DPAPI 密文而非明文 |
 | T7 | 内存读取 | 管理员级调试工具抓内存 | 密码明文存活时间最短化 + SecureZeroMemory；DPAPI blob 不解密不可读（尽力而为，已知局限） |
 | T8 | NAS 被攻破 | 窃取暂存密码/私钥 | 密码仅内存暂存、TTL 短、下发即销毁；CA 私钥文件权限 600、容器只读挂载 |
@@ -640,7 +631,7 @@ sequenceDiagram
 | E8 | Windows 服务崩溃 | SCM | 失败恢复策略自动重启（10s/30s），重启后回到状态机起点 |
 | E9 | 主机证书过期/被拒 | 报备 TLS 握手失败 | 主机回到 ENROLLING 重新申请；NAS 侧无需改动 |
 | E10 | 密码下发重复（前端连点） | NAS cmd_id 幂等 | 同一 cmd_id 仅处理一次；新下发覆盖旧密码（旧值清零） |
-| E11 | 申请一直无人审批 | 前端待审批列表 | 主机每 3s 重试申请（幂等不重复排队）；管理员随时批准/拒绝 |
+| E11 | 已绑定其他公钥 | Windows 服务日志 | 确认主机身份，删除旧记录后重新登记 |
 
 ### 11.1 状态一致性说明
 
@@ -665,7 +656,7 @@ sequenceDiagram
 bash scripts/gen-certs.sh ../certs nas.local 192.168.1.100,127.0.0.1
 ```
 
-- `ca.crt`/`ca.key`：私有 CA——审批签发主机证书 + mTLS 信任锚（NAS 自用，不对外分发；ca.crt 随主机证书一并下发）。
+- `ca.crt`/`ca.key`：私有 CA——签发主机证书 + mTLS 信任锚（CA 私钥留在 NAS，CA 公共证书可部署到 Windows 信任库）。
 - `nas.crt`/`nas.key`：NAS 服务器证书（SAN 必须覆盖主机/浏览器访问 NAS 时使用的全部地址）。
 - 可选：NAS 有公网域名时用 Let's Encrypt 证书替换 `nas.crt`/`nas.key`（DNS-01 验证），浏览器无需信任私有 CA。
 - 浏览器访问前端时信任 `ca.crt`（或将 LE 证书换入后直接免告警）。
@@ -712,7 +703,7 @@ services:
 
 - BIOS：网卡 WOL 开启（含"PCIe 唤醒/魔术包唤醒"），关闭快速启动（Fast Startup 会导致关机不彻底、WOL 不可靠）。
 - 建议主机设 DHCP 保留（IP 稳定，反向下发与 WOL 定向都依赖它）。
-- 主机侧**零预配置**：无需任何令牌；首次开机自动发起证书申请，等前端批准即可。
+- 管理工具保存所选物理网卡。首次启动时服务自动申请证书。
 
 ### 12.5 签名流程（测试/正式）
 
@@ -735,7 +726,7 @@ signtool sign /fd SHA256 /a /t http://timestamp.digicert.com WRSProvider.dll
 - registry：注册/心跳更新 LastSeen、TTL 过期转 offline、重复注册刷新 session_key。
 - passwordq：离线暂存 → 心跳触发补发 → 补发后销毁；TTL 到期销毁。
 - pusher：帧构造/GCM 加解密往返、错误连接超时处理。
-- api：Basic Auth 401、mTLS 证书缺失 403、审批流、参数校验 400。
+- api：Basic Auth 401、mTLS 证书缺失 403、即时签发、参数校验 400。
 
 ### 13.2 Windows 服务测试（C++，测试模式 + 模拟 NAS）
 
@@ -779,7 +770,7 @@ signtool sign /fd SHA256 /a /t http://timestamp.digicert.com WRSProvider.dll
 | 密码存储 | 不落盘：内存驻留 + 管道加密传输，提交后立即销毁 | 需求澄清（含修正） |
 | 通信协议 | 主动报备（3s 重试）+ 反向下发 + 60s 心跳 | 需求澄清（含修正） |
 | 主机信息 | 完全动态：反向报备建档驻留内存，配置零主机信息 | 需求澄清（评审修正） |
-| 主机认证 | 审批制 + mTLS：CSR 申请 → 前端批准 → CA 签发 → 双向证书认证 | 需求澄清（评审方案） |
+| 主机认证 | 自动签发 + mTLS：主机公钥绑定与 CSR → CA 签发 → 双向证书认证 | 需求澄清（评审方案） |
 | 反向下发 | mTLS HTTPS（主机侧 HTTP.SYS + clientcertnegotiation） | 需求澄清（评审方案） |
 | 前端认证 | Basic Auth + HTTPS（私有 CA 或 Let's Encrypt 证书） | 需求澄清 |
 | 系统兼容 | 仅 Windows 11 23H2+ | 需求澄清 |

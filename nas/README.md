@@ -1,6 +1,6 @@
 # WRS NAS 服务（Go）+ 网页前端
 
-远程开机与自动登录系统的中转服务：接收前端亮机命令（WOL）、动态维护主机注册表（反向报备驻留内存）、审批签发主机证书（mTLS）、反向推送密码至目标主机。设计文档见 `../docs/design.md`，接口文档见 `../docs/https-api.md`。
+远程开机与自动登录系统的中转服务：接收前端亮机命令（WOL）、动态维护主机注册表（反向报备驻留内存）、自动签发主机证书（mTLS）、反向推送密码至目标主机。设计文档见 `../docs/design.md`，接口文档见 `../docs/https-api.md`。
 
 ## 目录结构
 
@@ -8,12 +8,12 @@
 nas/
 ├── cmd/server/          # 服务入口（HTTPS + 后台 TTL 维护）
 ├── internal/
-│   ├── api/             # REST 处理器、Basic Auth、mTLS、长轮询审批、静态页托管
+│   ├── api/             # REST 处理器、Basic Auth、mTLS、证书签发、静态页托管
 │   ├── certs/           # 首次启动自动生成私有 CA + NAS 服务器证书
 │   ├── config/          # YAML/环境变量配置加载与校验（零主机信息）
 │   ├── registry/        # 主机注册表（纯动态建档，内存驻留）
 │   ├── ca/              # 私有 CA：CSR 校验、主机证书签发、证书池
-│   ├── enrollment/      # 证书申请审批队列（pending/approved/rejected）
+│   ├── enrollment/      # 诊断工具使用的证书申请客户端
 │   ├── wol/             # WOL 魔术包构造与发送
 │   ├── pusher/          # 反向密码下发（mTLS HTTPS 客户端）
 │   ├── passwordq/       # 离线密码暂存（TTL 销毁，内存清零）
@@ -44,14 +44,13 @@ nas/
 | `WRS_ADMIN_PASSWORD_FILE` | 空 | 从文件读取明文密码（Docker secret） |
 | `WRS_ADMIN_PASSWORD_HASH` | 空 | 直接提供 bcrypt 哈希（与明文二选一） |
 | `WRS_ADMIN_PASSWORD_HASH_FILE` | 空 | 从文件读取 bcrypt 哈希 |
-| `WRS_ENROLL_TIMEOUT_S` 等 | 见 `config.example.yaml` | 各超时/有效期参数 |
 
 配置文件可以不存在：所有必需项都能由环境变量提供。`auth.users` 中的哈希格式会在启动时校验，避免占位符直接上线导致无法登录。
 
 ## 核心流程
 
 ```
-主机首次开机 ──CSR 申请──► NAS 待审批队列 ──前端批准──► CA 签发主机证书下发
+主机首次启动 ──CSR──► NAS 校验并立即签发主机证书
      └──────────── 主机保存证书（Windows 证书库）
 之后所有通信走 mTLS：
   报备(3s 重试) → 心跳(60s) → NAS 反向 HTTPS 下发密码 → 主机监听端点收密
@@ -68,7 +67,7 @@ WRS_ADMIN_PASSWORD=admin123 \
 # 2. 联调：另开终端模拟目标主机（Windows 服务未就绪时）
 go run ./scripts/simhost -nas https://192.168.1.100:8443 \
   -mac AA:BB:CC:DD:EE:01 -listen 127.0.0.1:15888
-# 然后浏览器登录前端 → 「待审批主机」面板点批准 → 主机自动上线
+# 系统需信任 NAS 的 HTTPS 证书。
 ```
 
 也可以继续使用 YAML（可选的旧方式）：
@@ -105,3 +104,5 @@ docker compose up -d --build
 ```bash
 go test ./...
 ```
+
+首次登记通过受信任的 HTTPS 固定 NAS 控制公钥。NAS 在主机状态文件中保存 MAC 和主机公钥指纹。重装导致主机私钥丢失时，在管理页删除旧主机，再启动新服务登记。删除同时清除暂存密码。首次登记采用先到先绑定。

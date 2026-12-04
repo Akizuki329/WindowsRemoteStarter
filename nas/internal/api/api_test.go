@@ -3,13 +3,16 @@ package api
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +20,6 @@ import (
 
 	"wrs-nas/internal/ca"
 	"wrs-nas/internal/config"
-	"wrs-nas/internal/enrollment"
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
@@ -27,11 +29,12 @@ import (
 const testMAC = "aa:bb:cc:dd:ee:ff"
 
 type testEnv struct {
-	front   *httptest.Server // 管理端口（前端/enroll/管理接口）
-	host    *httptest.Server // 主机端口（register/heartbeat，mTLS 强制）
-	ca      *testutil.MiniCA
-	noCert  *http.Client // 无客户端证书（前端/申请场景）
-	hostCli *http.Client // 带主机客户端证书（身份 = testMAC）
+	stateFile string
+	front     *httptest.Server // 管理端口（前端/enroll/管理接口）
+	host      *httptest.Server // 主机端口（register/heartbeat，mTLS 强制）
+	ca        *testutil.MiniCA
+	noCert    *http.Client // 无客户端证书（前端/申请场景）
+	hostCli   *http.Client // 带主机客户端证书（身份 = testMAC）
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -51,13 +54,13 @@ func newTestEnv(t *testing.T) *testEnv {
 	cfg.HeartbeatIntervalS = 60
 	cfg.HostTTLS = 120
 	cfg.WakeTimeoutS = 300
-	cfg.EnrollTimeoutS = 2
 	cfg.HostCertValidityS = 3600
 	cfg.Server.TLSCert = "unused" // New 会加载自签证书；测试用临时文件
 	cfg.Server.TLSKey = "unused"
 
 	// 临时 WRS 自签证书（供 api.New 加载）
 	tmpDir := t.TempDir()
+	cfg.StateFile = filepath.Join(tmpDir, "hosts.json")
 	selfCertPEM, selfKeyPEM := mini.SignServer(t, "wrs-self")
 	selfCertPath := filepath.Join(tmpDir, "self.crt")
 	selfKeyPath := filepath.Join(tmpDir, "self.key")
@@ -78,9 +81,8 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	reg := registry.New()
 	queue := passwordq.New(time.Minute)
-	enrollMgr := enrollment.New()
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
-	s, err := New(cfg, reg, queue, caMgr, enrollMgr, pushCli, nil, nil)
+	s, err := New(cfg, reg, queue, caMgr, pushCli, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	tr.TLSClientConfig.Certificates = []tls.Certificate{hostCert}
 	hostCli := &http.Client{Transport: tr}
 
-	return &testEnv{front: ts, host: hts, ca: mini, noCert: noCert, hostCli: hostCli}
+	leaf, err := x509.ParseCertificate(hostCert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Bind(testMAC, keyID(leaf.RawSubjectPublicKeyInfo))
+	return &testEnv{stateFile: cfg.StateFile, front: ts, host: hts, ca: mini, noCert: noCert, hostCli: hostCli}
 }
 
 // doReq 发起请求，返回响应与原始 body。
@@ -253,6 +260,10 @@ func TestDeleteHost(t *testing.T) {
 	if len(list.Hosts) != 0 {
 		t.Fatalf("删除后列表应空: %+v", list.Hosts)
 	}
+	resp, _ = doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("deleted certificate registration = %d", resp.StatusCode)
+	}
 	// 重复删除 → 404
 	resp, _ = doReq(t, env.noCert, http.MethodDelete, env.front.URL+"/api/v1/hosts/"+testMAC, "admin", "admin-pass", nil)
 	if resp.StatusCode != http.StatusNotFound {
@@ -274,7 +285,7 @@ func TestStopUnknownHost(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()
 	defer env.host.Close()
-	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/stop", "admin", "admin-pass",
+	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+"02:00:00:00:00:01"+"/stop", "admin", "admin-pass",
 		map[string]any{})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("未报备主机急停应 404，得到 %d", resp.StatusCode)
@@ -285,7 +296,7 @@ func TestShutdownUnknownHost(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()
 	defer env.host.Close()
-	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/shutdown", "admin", "admin-pass",
+	resp, _ := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+"02:00:00:00:00:01"+"/shutdown", "admin", "admin-pass",
 		map[string]any{})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("未报备主机关机应 404，得到 %d", resp.StatusCode)
@@ -349,5 +360,63 @@ func TestHeartbeatFlow(t *testing.T) {
 		map[string]any{"protocol": 1})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("心跳 = %d", resp.StatusCode)
+	}
+}
+
+func TestRefreshReportsWindowsLoginState(t *testing.T) {
+	env := newTestEnv(t)
+	defer env.front.Close()
+	defer env.host.Close()
+	cert := env.hostCli.Transport.(*http.Transport).TLSClientConfig.Certificates[0]
+
+	states := make(chan string, 1)
+	host := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case state := <-states:
+			_ = json.NewEncoder(w).Encode(map[string]string{"login_state": state})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		}
+	}))
+	host.TLS = &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    env.ca.Pool,
+		MinVersion:   tls.VersionTLS12,
+	}
+	host.StartTLS()
+	defer host.Close()
+
+	ip, portText, err := net.SplitHostPort(host.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regBody := map[string]any{"mac": testMAC,
+		"network": map[string]any{"ips": []string{ip}, "listen_port": port}}
+	resp, raw := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("register = %d: %s", resp.StatusCode, raw)
+	}
+
+	for _, state := range []string{"logged_out", "logging_in", "logged_in", "unknown"} {
+		if state != "unknown" {
+			states <- state
+		}
+		resp, raw := doReq(t, env.noCert, http.MethodPost,
+			env.front.URL+"/api/v1/hosts/"+testMAC+"/refresh", "admin", "admin-pass", nil)
+		var result struct {
+			State      string `json:"state"`
+			LoginState string `json:"login_state"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK || result.State != "online" || result.LoginState != state {
+			t.Fatalf("refresh with %s = %d: %s", state, resp.StatusCode, raw)
+		}
 	}
 }

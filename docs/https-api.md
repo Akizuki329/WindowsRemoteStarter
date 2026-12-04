@@ -1,6 +1,6 @@
 # HTTPS 接口文档（NAS 服务）
 
-- 版本：v2（证书审批 + mTLS 架构）
+- 版本：v2（自动签发 + mTLS）
 - 默认端口：`8443`（Docker 映射可改）
 - 传输：全接口仅 HTTPS/TLS；无 HTTP 明文入口
 - 内容类型：请求/响应均为 `application/json; charset=utf-8`
@@ -15,8 +15,8 @@
 | 接口类别 | 认证方式 |
 |---|---|
 | 前端管理接口 | HTTP Basic Auth：`Authorization: Basic base64(user:password)`，凭据以 bcrypt 哈希存于 NAS 配置（`config.yaml` 的 `auth.users`，或由 `WRS_ADMIN_PASSWORD` 在启动时生成） |
-| 主机侧接口（报备/心跳） | **mTLS 客户端证书**：证书须由 NAS 私有 CA 签发（经审批下发），证书 CN = 主机 MAC，即主机身份 |
-| 证书申请接口（enroll） | 免认证（首次申请时主机尚无证书，TOFU 场景） |
+| 主机侧接口（报备/心跳） | **mTLS 客户端证书**：证书须由 NAS 私有 CA 签发，证书 CN = 主机 MAC，即主机身份 |
+| 证书申请接口（enroll） | 经验证的 HTTPS |
 | 健康检查 | 无认证 |
 
 - 管理接口认证失败：`401` + `WWW-Authenticate: Basic realm="WRS"`。
@@ -25,9 +25,9 @@
 
 ## 2. 证书申请（主机首次开机）
 
-### 2.1 POST /api/v1/hosts/enroll —— 发起申请（长轮询）
+### 2.1 POST /api/v1/hosts/enroll —— 申请并签发主机证书
 
-主机首次开机（本地无证书）时调用；请求挂起等待管理员审批，超时返回 `pending` 由主机重试。
+主机首次启动或需要更新证书时调用。NAS 校验 MAC、公钥绑定和 CSR，在同一个请求中签发证书。
 
 请求：
 
@@ -41,53 +41,16 @@
 }
 ```
 
-- `csr_pem`：PKCS#10 证书签名请求，**CN 必须等于主机 MAC**；建议携带 IP SAN（含监听 IP）。
-- `ips`：主机当前 IP（CSR 未携带 IP SAN 时作为签发兜底）。
+- `csr_pem`：PKCS#10 证书签名请求，**CN 必须等于主机 MAC**；签发证书的 SAN 由 NAS 按 MAC 生成。
+- `ips`：主机当前 IP，签发身份使用 MAC 和公钥。
 
-响应三选一：
-
-```json
-{"ok": true, "state": "approved", "cert_pem": "-----BEGIN CERTIFICATE-----\n...", "ca_pem": "-----BEGIN CERTIFICATE-----\n..."}
-```
+成功响应 `200`（`approved` 为兼容既有协议的成功值）：
 
 ```json
-{"ok": true, "state": "pending", "msg": "等待管理员审批，稍后重试"}
+{"ok": true, "state": "approved", "nas_control_key": "<NAS 控制证书 SPKI 的 SHA-256 十六进制摘要>", "cert_pem": "-----BEGIN CERTIFICATE-----\n...", "ca_pem": "-----BEGIN CERTIFICATE-----\n..."}
 ```
 
-```json
-{"ok": false, "code": 2006, "msg": "证书申请已被拒绝"}
-```
-
-- `approved`（200）：签发成功。主机应校验 `cert_pem` 链与 CN 后，将证书+私钥+`ca_pem` 存入本地（Windows 证书库）。
-- `pending`（202）：管理员尚未处理；主机 3s 后重试即可（同一 CSR 幂等复用申请记录）。
-- 拒绝（403）：需人工介入后重新申请。
-
-### 2.2 GET /api/v1/hosts/enrollments —— 待审批列表（Basic Auth）
-
-```json
-{
-  "ok": true,
-  "enrollments": [
-    {"mac": "aa:bb:cc:dd:ee:ff", "hostname": "DESKTOP-ABC",
-     "state": "pending", "created_at": "2026-12-02T17:03:22+08:00"}
-  ]
-}
-```
-
-`state`：`pending`（待审批）/ `approved`（已批准，主机可幂等重取证书）/ `rejected`。
-
-### 2.3 POST /api/v1/hosts/enrollments/{mac}/approve —— 批准（Basic Auth）
-
-请求体可为空。NAS 用私有 CA 签发主机证书（有效期 `host_cert_validity_s`，默认 1 年），并唤醒挂起中的申请长连接下发证书。
-
-响应 `200`：`{"ok": true, "state": "approved"}`
-
-- CSR 的 CN 与路径 MAC 不一致 → `400` + 错误码 `2005`。
-- 申请不存在 → `404` + 错误码 `2001`。
-
-### 2.4 POST /api/v1/hosts/enrollments/{mac}/reject —— 拒绝（Basic Auth）
-
-响应 `200`：`{"ok": true, "state": "rejected"}`；挂起中的申请长连接返回 403。
+签发失败时，CSR 或 MAC 无效返回 `400`，已绑定其他公钥返回 `409`。
 
 ## 3. 主机接口（mTLS，Windows 服务调用）
 
@@ -125,7 +88,7 @@
 
 - 主机信息全部来自本请求，NAS **动态建档驻留内存**（重启即清空），配置文件不含主机信息。
 - `network.ips` 须包含 NAS 可反向连接的地址；`listen_port` 为 mTLS HTTPS 监听端口。
-- **IP 上报建议**：仅上报 NAS 可达的网卡 IP（物理网卡/默认路由网卡），**过滤虚拟网卡**（WSL/Hyper-V/VPN 适配器等 10.x 虚拟网段）。NAS 侧已支持多 IP 容错：反向下发按候选顺序 fallback；前端「刷新探测」会并行探测全部候选 IP 并缓存首个可达 IP 作为后续下发的首选。
+- Windows 仅上报所选物理网卡的 IPv4 地址。NAS 支持主机上报多个地址，主动刷新时会优先探测上次可达的地址。
 - 报备成功即视为在线；主机应开启监听端口等待密码下发。
 
 ### 3.2 POST /api/v1/hosts/{mac}/heartbeat —— 心跳
@@ -302,8 +265,10 @@
 
 请求体：`{"ts": 0}`（任意）
 
-响应 `200`：`{"ok": true}`
+响应 `200`：`{"ok": true, "login_state": "logged_in"}`
 
+- NAS 的 `POST /api/v1/hosts/{mac}/refresh` 将 `login_state` 与在线状态一并返回。
+- `logged_out` 表示未登录，`logging_in` 表示远程登录凭据已送达、仍在有效期内，且凭据提供程序尚未报告失败，`logged_in` 表示 Windows 有已登录用户会话。旧服务或查询失败时返回 `unknown`。
 - 用途：前端「刷新探测」按钮 → NAS 对每台主机调用本端点。主机有回应 = 在线（更新 LastSeen）；无回应/连接失败 = 离线（如已关机）。
 
 ## 8. 关机 / 急停与状态确认流程
@@ -328,15 +293,6 @@ curl -k https://nas.local:8443/healthz
 # 登录查看主机列表（-k 用于自签证书；生产环境应信任私有 CA 或换 Let's Encrypt 证书）
 curl -k -u admin:密码 https://nas.local:8443/api/v1/hosts
 
-# 查看待审批主机
-curl -k -u admin:密码 https://nas.local:8443/api/v1/hosts/enrollments
-
-# 批准主机证书申请
-curl -k -u admin:密码 -X POST https://nas.local:8443/api/v1/hosts/enrollments/AA:BB:CC:DD:EE:FF/approve
-
-# 拒绝
-curl -k -u admin:密码 -X POST https://nas.local:8443/api/v1/hosts/enrollments/AA:BB:CC:DD:EE:FF/reject
-
 # 亮机（MAC 手动输入）
 curl -k -u admin:密码 -X POST https://nas.local:8443/api/v1/hosts/AA:BB:CC:DD:EE:FF/wake \
   -H 'Content-Type: application/json' -d '{}'
@@ -349,7 +305,7 @@ curl -k -u admin:密码 -X POST https://nas.local:8443/api/v1/hosts/AA:BB:CC:DD:
 # 查询下发结果
 curl -k -u admin:密码 'https://nas.local:8443/api/v1/hosts/AA:BB:CC:DD:EE:01/status?cmd_id=...'
 
-# 模拟主机（Windows 服务完成前联调用；自动完成申请→审批→报备→监听）
+# 模拟主机（Windows 服务完成前联调用；自动完成申请→签发→报备→监听）
 go run ./scripts/simhost -nas https://127.0.0.1:8443 -mac AA:BB:CC:DD:EE:01 -listen 127.0.0.1:15888
 ```
 

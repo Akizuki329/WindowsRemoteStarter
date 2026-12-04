@@ -44,20 +44,22 @@ void CredentialState::Destroy() {
     DeleteCriticalSection(&cs);
 }
 
-void CredentialState::Set(const std::wstring& user, const std::wstring& pass) {
+void CredentialState::Set(const std::wstring& user, const std::wstring& pass, uint32_t seq) {
     EnterCriticalSection(&cs);
     username = user;
     password = pass;
+    sequence = seq;
     hasPassword = true;
     LeaveCriticalSection(&cs);
     if (readyEvent) SetEvent(readyEvent);
 }
 
-bool CredentialState::Get(std::wstring& user, std::wstring& pass) const {
+bool CredentialState::Get(std::wstring& user, std::wstring& pass, uint32_t& seq) const {
     EnterCriticalSection(&cs);
     bool ok = hasPassword;
     user = username;
     pass = password;
+    seq = sequence;
     LeaveCriticalSection(&cs);
     return ok;
 }
@@ -130,11 +132,10 @@ bool ReadFrame(HANDLE pipe, std::vector<BYTE>& payload, uint8_t& type, uint32_t&
     return true;
 }
 
-// Send an ACK (type 0x02) so the service can zeroize immediately.
-void SendAck(HANDLE pipe, uint32_t seq) {
+void SendReply(HANDLE pipe, frame::Type type, uint32_t seq) {
     BYTE hdr[frame::kHeaderSize];
     frame::WriteU32(hdr, frame::kMagic);
-    hdr[4] = (uint8_t)frame::Type::Ack;
+    hdr[4] = (uint8_t)type;
     frame::WriteU32(hdr + 5, seq);
     frame::WriteU32(hdr + 9, 0);
     DWORD written = 0;
@@ -156,13 +157,27 @@ bool ReadPasswordOnce(DWORD timeoutMs) {
     if (ReadFrame(pipe, payload, type, seq) && type == (uint8_t)frame::Type::Password) {
         std::wstring user, pass;
         if (DecryptBlob(payload, user, pass)) {
-            State().Set(user, pass);
-            SendAck(pipe, seq);
+            State().Set(user, pass, seq);
+            SendReply(pipe, frame::Type::Ack, seq);
             ok = true;
         }
     }
     CloseHandle(pipe);
     return ok;
+}
+
+void ReportLoginFailure(uint32_t sequence) {
+    if (!sequence || !WaitNamedPipeW(kPipeName, 250)) return;
+    HANDLE pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              OPEN_EXISTING, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return;
+    std::vector<BYTE> payload;
+    uint8_t type = 0;
+    uint32_t ignored = 0;
+    if (ReadFrame(pipe, payload, type, ignored))
+        SendReply(pipe, frame::Type::LoginFailed, sequence);
+    if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
+    CloseHandle(pipe);
 }
 
 bool PipeClientLoop(HANDLE stopEvent) {

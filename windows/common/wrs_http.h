@@ -14,12 +14,10 @@ struct Response {
 };
 
 // POST a JSON body to <baseUrl><path>. When clientCertThumbprint is non-empty the
-// request presents that certificate from LocalMachine\My (mTLS). When
-// verifyServerCert is false, server certificate errors are ignored (TOFU enroll).
+// request presents that certificate from LocalMachine\My (mTLS).
 Response PostJson(const std::string& baseUrl,
                   const std::string& path,
                   const std::string& jsonBody,
-                  bool verifyServerCert,
                   const std::string& clientCertThumbprint,
                   int timeoutMs);
 
@@ -29,10 +27,10 @@ Response PostJson(const std::string& baseUrl,
 // On "approved", certPem/caPem are populated. err carries a human-readable message.
 struct EnrollOutcome {
     bool        approved = false;
-    bool        rejected = false;
     std::string certPem;
     std::string caPem;
-    std::string msg;   // pending message / error text
+    std::string controlKey;
+    std::string msg;   // error text
 };
 EnrollOutcome Enroll(const std::string& baseUrl, const std::string& mac,
                      const std::string& hostname, const std::string& csrPem,

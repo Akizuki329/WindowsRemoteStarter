@@ -62,7 +62,6 @@ type Config struct {
 	CertHosts []string `yaml:"cert_hosts,omitempty"` // 生成证书的 DNS SAN（WRS_NAS_HOST）
 	CertIPs   []string `yaml:"cert_ips,omitempty"`   // 生成证书的 IP SAN（WRS_NAS_IP）
 
-	EnrollTimeoutS     int `yaml:"enroll_timeout_s,omitempty"`     // 申请长连接等待审批的窗口（秒）
 	HostCertValidityS  int `yaml:"host_cert_validity_s,omitempty"` // 签发主机证书有效期（秒），0=默认 1 年
 	WakeTimeoutS       int `yaml:"wake_timeout_s,omitempty"`       // 亮机后等待报备的超时（秒）
 	PasswordTTLS       int `yaml:"password_ttl_s,omitempty"`       // 暂存密码 TTL（秒）
@@ -150,7 +149,6 @@ func (c *Config) applyEnv() error {
 		key string
 		dst *int
 	}{
-		{"WRS_ENROLL_TIMEOUT_S", &c.EnrollTimeoutS},
 		{"WRS_HOST_CERT_VALIDITY_S", &c.HostCertValidityS},
 		{"WRS_WAKE_TIMEOUT_S", &c.WakeTimeoutS},
 		{"WRS_PASSWORD_TTL_S", &c.PasswordTTLS},
@@ -242,9 +240,6 @@ func (c *Config) applyDefaults() {
 		c.LE.CertDir = filepath.Join(c.CertDir, "le")
 	}
 
-	if c.EnrollTimeoutS == 0 {
-		c.EnrollTimeoutS = 60
-	}
 	if c.HostCertValidityS == 0 {
 		c.HostCertValidityS = 365 * 24 * 3600 // 1 年
 	}
@@ -292,7 +287,7 @@ func (c *Config) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("序列化配置失败: %w", err)
 	}
 	const header = "# 由 wrs-nas -write-config 生成，可直接作为 -config 文件使用。\n" +
-		"# auth.users 中为 bcrypt 哈希；明文密码请通过 WRS_ADMIN_PASSWORD 环境变量提供。\n"
+		"# auth.users 中为 bcrypt 哈希；通过 WRS_ADMIN_PASSWORD 设置密码。\n"
 	return append([]byte(header), data...), nil
 }
 

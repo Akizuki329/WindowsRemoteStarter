@@ -7,6 +7,7 @@ namespace wrs {
 
 struct Config {
     std::string nas_url = "https://nas.local:8443";  // management port (frontend/enroll)
+    std::string adapter_mac;
     int         nas_host_port = 8444;                // NAS host mTLS port (register/heartbeat)
     int         listen_port = 15888;                 // host reverse-delivery listener
     int         register_retry_s = 3;

@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,6 +76,7 @@ func (c *MiniCA) SignHost(t *testing.T, mac string, ips ...string) (certPEM, key
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		DNSNames:     []string{"wrs-" + strings.ReplaceAll(mac, ":", "-") + ".invalid"},
 		Subject:      pkix.Name{CommonName: mac},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),

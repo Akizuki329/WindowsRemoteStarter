@@ -43,7 +43,7 @@ add_executable(WRSHostService
   service/listener.cpp
   service/pipe_server.cpp
 )
-target_link_libraries(WRSHostService PRIVATE wrs_common)
+target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32)
 
 add_executable(WRSHostManager WIN32
   gui/main.cpp

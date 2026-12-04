@@ -25,6 +25,8 @@ type registerBody struct {
 
 // handleRegister 主机报备（mTLS）：证书 CN 即主机身份，动态建档驻留内存。
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
 	certMAC, err := s.requireHostCert(r)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, codeInvalidCert, err.Error())
@@ -57,6 +59,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 // handleHeartbeat 心跳（mTLS）：证书 CN 与路径 MAC 必须一致。
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
 	certMAC, err := s.requireHostCert(r)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, codeInvalidCert, err.Error())
@@ -99,7 +103,7 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 
 	var lastErr error
 	for _, addr := range addrs {
-		status, err := s.pusher.SendShutdown(addr, msg)
+		status, err := s.pusher.ForHost(mac, e.IdentityKey()).SendShutdown(addr, msg)
 		if err == nil && status == pusher.AckOK {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true, "cmd_id": cmdID,
@@ -140,7 +144,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 
 	var lastErr error
 	for _, addr := range addrs {
-		status, err := s.pusher.SendStop(addr, msg)
+		status, err := s.pusher.ForHost(mac, e.IdentityKey()).SendStop(addr, msg)
 		if err == nil && status == pusher.AckOK {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true, "cmd_id": cmdID,
@@ -181,10 +185,10 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 	// 优先直接用记忆的可达 IP（上次探测/下发确认过的），命中即返回，不从头探测
 	if pref := e.PreferredIPValue(); pref != "" {
 		prefAddr := net.JoinHostPort(pref, strconv.Itoa(e.ListenPortValue()))
-		if err := s.pusher.Ping(prefAddr); err == nil {
+		if loginState, err := s.pusher.ForHost(mac, e.IdentityKey()).Probe(prefAddr); err == nil {
 			_ = s.reg.Heartbeat(mac)
 			writeJSON(w, http.StatusOK, map[string]any{
-				"ok": true, "state": "online", "probed": true, "reachable_ip": pref,
+				"ok": true, "state": "online", "probed": true, "reachable_ip": pref, "login_state": loginState,
 			})
 			return
 		}
@@ -193,8 +197,8 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 
 	// 并行探测：任一 IP 可达即在线（同时确定首选 IP）
 	type probeResult struct {
-		addr string
-		ip   string
+		ip         string
+		loginState string
 	}
 	reachable := make(chan probeResult, len(addrs))
 	var wg sync.WaitGroup
@@ -202,10 +206,10 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(addr string) {
 			defer wg.Done()
-			if err := s.pusher.Ping(addr); err == nil {
+			if loginState, err := s.pusher.ForHost(mac, e.IdentityKey()).Probe(addr); err == nil {
 				host, _, _ := net.SplitHostPort(addr)
 				select {
-				case reachable <- probeResult{addr: addr, ip: host}:
+				case reachable <- probeResult{ip: host, loginState: loginState}:
 				default:
 				}
 			}
@@ -219,7 +223,7 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 		_ = s.reg.Heartbeat(mac)
 		log.Printf("探测 %s 成功（首选 IP %s）", mac, res.ip)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "state": "online", "probed": true, "reachable_ip": res.ip,
+			"ok": true, "state": "online", "probed": true, "reachable_ip": res.ip, "login_state": res.loginState,
 		})
 		return
 	}
@@ -232,11 +236,25 @@ func (s *Server) handleRefreshHost(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteHost 主动删除主机记录（前端管理操作）。
 func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
 	mac := config.NormalizeMAC(r.PathValue("mac"))
-	if !s.reg.Remove(mac) {
+	if s.reg.Get(mac) == nil {
 		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机不存在")
 		return
 	}
+	entries := s.reg.Snapshot()
+	kept := entries[:0]
+	for _, entry := range entries {
+		if entry.MAC != mac {
+			kept = append(kept, entry)
+		}
+	}
+	if err := s.saveStateLocked(kept); err != nil {
+		writeErr(w, http.StatusInternalServerError, codeBadParam, "删除绑定未能保存")
+		return
+	}
+	s.reg.Remove(mac)
 	s.queue.Delete(mac) // 配套清理该主机的暂存密码（清零销毁）
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

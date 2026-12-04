@@ -54,9 +54,6 @@ const hostsEl = document.getElementById('hosts');
 const connState = document.getElementById('connState');
 const userInfo = document.getElementById('userInfo');
 const logoutBtn = document.getElementById('logoutBtn');
-const enrollCard = document.getElementById('enrollCard');
-const enrollmentsEl = document.getElementById('enrollments');
-
 function showLogin() {
   loginCard.hidden = false;
   mainSection.hidden = true;
@@ -127,17 +124,13 @@ let formState = null; // 重渲染时保留密码表单输入
 
 function startPolling() {
   if (pollTimer) return;
-  refreshAll();
-  pollTimer = setInterval(refreshAll, 2000);
+  refreshHosts();
+  pollTimer = setInterval(refreshHosts, 2000);
 }
 
 function stopPolling() {
   clearInterval(pollTimer);
   pollTimer = null;
-}
-
-async function refreshAll() {
-  await Promise.all([refreshHosts(), refreshEnrollments()]);
 }
 
 async function refreshHosts() {
@@ -151,77 +144,6 @@ async function refreshHosts() {
     connState.className = 'badge err';
   }
 }
-
-async function refreshEnrollments() {
-  try {
-    const data = await api('/api/v1/hosts/enrollments');
-    renderEnrollments(data.enrollments || []);
-  } catch (_) {
-    enrollCard.hidden = true;
-  }
-}
-
-// ==================== 审批面板 ====================
-function renderEnrollments(list) {
-  enrollmentsEl.innerHTML = '';
-  const pending = list.filter(e => e.state === 'pending');
-  if (pending.length === 0) {
-    // 无待审批：面板保持可见并给出空状态提示（便于区分"没有申请"与"页面故障"）
-    enrollCard.hidden = false;
-    enrollmentsEl.innerHTML =
-      '<div class="muted enroll-empty">✅ 暂无待审批主机。<br>' +
-      '当有 Windows 主机首次开机发起证书申请时，会在 2 秒内显示在这里。</div>';
-    return;
-  }
-  enrollCard.hidden = false;
-  for (const e of pending) {
-    const row = document.createElement('div');
-    row.className = 'enroll-row';
-    row.innerHTML = `
-      <div class="enroll-info">
-        <div><strong>${escapeHtml(e.hostname || '未知主机')}</strong></div>
-        <div class="muted">MAC：<code>${escapeHtml(e.mac)}</code></div>
-        <div class="muted">申请时间：${new Date(e.created_at).toLocaleString()}</div>
-      </div>
-      <div class="enroll-actions">
-        <button class="btn btn-primary" data-approve="${escapeHtml(e.mac)}">批准</button>
-        <button class="btn btn-danger" data-reject="${escapeHtml(e.mac)}">拒绝</button>
-      </div>
-    `;
-    enrollmentsEl.appendChild(row);
-  }
-  enrollmentsEl.querySelectorAll('[data-approve]').forEach(btn => {
-    btn.onclick = () => approveEnrollment(btn.getAttribute('data-approve'), btn);
-  });
-  enrollmentsEl.querySelectorAll('[data-reject]').forEach(btn => {
-    btn.onclick = () => rejectEnrollment(btn.getAttribute('data-reject'), btn);
-  });
-}
-
-async function approveEnrollment(mac, btn) {
-  btn.disabled = true;
-  try {
-    await api(`/api/v1/hosts/enrollments/${encodeURIComponent(mac)}/approve`, { method: 'POST' });
-    showToast(`${mac} 已批准，主机将自动领取证书`, 'ok');
-    await refreshEnrollments();
-  } catch (e) {
-    showToast('批准失败：' + e.message, 'err');
-    btn.disabled = false;
-  }
-}
-
-async function rejectEnrollment(mac, btn) {
-  btn.disabled = true;
-  try {
-    await api(`/api/v1/hosts/enrollments/${encodeURIComponent(mac)}/reject`, { method: 'POST' });
-    showToast(`${mac} 已拒绝`, 'ok');
-    await refreshEnrollments();
-  } catch (e) {
-    showToast('拒绝失败：' + e.message, 'err');
-    btn.disabled = false;
-  }
-}
-
 
 // ==================== 渲染 ====================
 function stateText(s) {
@@ -460,7 +382,7 @@ async function deleteHost(mac, btn) {
     title: '删除主机',
     bodyHTML: `
       <p>确定删除 <strong>${escapeHtml(name)}</strong>（<code>${escapeHtml(mac)}</code>）？</p>
-      <p class="muted">删除后该主机再次开机报备时会重新出现在列表；已签发的证书不受影响。</p>
+      <p class="muted">删除会同时清除该 MAC 的公钥绑定和暂存密码。之后首次登记的主机可以绑定新公钥。</p>
     `,
     confirmText: '删除',
     danger: true,
@@ -555,6 +477,10 @@ async function stopHost(mac, btn) {
   });
 }
 
+function loginStateText(state) {
+  return { logged_out: '未登录', logging_in: '登录中', logged_in: '已登录' }[state] || '登录状态未知';
+}
+
 // 单机主动探测：只 ping 这一台主机（记忆 IP 优先，失败回退全量探测由 NAS 侧处理）
 async function refreshHostProbe(mac, btn) {
   const result = btn.parentElement.querySelector('.action-result');
@@ -568,7 +494,7 @@ async function refreshHostProbe(mac, btn) {
     });
     btn.textContent = '🔄 刷新';
     result.textContent = data.state === 'online'
-      ? `✅ 在线（${data.reachable_ip || '已连接'}）`
+      ? `✅ 在线（${data.reachable_ip || '已连接'}） · ${loginStateText(data.login_state)}`
       : '💤 无回应，已标记离线';
     await refreshHosts();
   } catch (e) {

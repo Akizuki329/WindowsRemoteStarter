@@ -93,7 +93,8 @@ HRESULT CProvider::GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* 
         WaitForSingleObject(wrs::cp::State().readyEvent, 5000);
 
     std::wstring user, pass;
-    if (wrs::cp::State().Get(user, pass) && wrs::cp::State().FailureCount() == 0) {
+    uint32_t sequence = 0;
+    if (wrs::cp::State().Get(user, pass, sequence) && wrs::cp::State().FailureCount() == 0) {
         *pdwCount = 1;
         *pdwDefault = 0;
         *pbAutoLogonWithDefault = TRUE;   // auto-submit

@@ -112,7 +112,8 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
     if (!pcpgsr || !pcpcs) return E_POINTER;
 
     std::wstring user, pass;
-    if (!wrs::cp::State().Get(user, pass) || user.empty()) {
+    uint32_t sequence = 0;
+    if (!wrs::cp::State().Get(user, pass, sequence) || user.empty()) {
         *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
         return S_OK;
     }
@@ -160,13 +161,18 @@ HRESULT CCredential::GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESP
     // One-shot: consume the password so a failed attempt cannot loop forever.
     wrs::cp::State().Clear();
 
+    _submittedSequence = sequence;
     *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
     return S_OK;
 }
 
 HRESULT CCredential::ReportResult(NTSTATUS ntsStatus, NTSTATUS, LPWSTR*, CREDENTIAL_PROVIDER_STATUS_ICON*) {
     // Always clear (success or failure); on failure hide the tile from now on.
-    if (ntsStatus != 0) wrs::cp::State().RecordFailure();
+    if (ntsStatus != 0) {
+        wrs::cp::State().RecordFailure();
+        wrs::cp::ReportLoginFailure(_submittedSequence);
+    }
+    _submittedSequence = 0;
     wrs::cp::State().Clear();
     return S_OK;
 }

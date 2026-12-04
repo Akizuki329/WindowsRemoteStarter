@@ -1,4 +1,4 @@
-// WRS — GUI entry point (Win32 dialog): one-click service registration + key enrollment.
+// WRS — Win32 dialog for service management and host configuration.
 #include "resource.h"
 #include "manager.h"
 #include "wrs_config.h"
@@ -7,7 +7,6 @@
 
 #include <windows.h>
 #include <commctrl.h>
-#include <objbase.h>
 
 #include <string>
 #include <cstdlib>
@@ -15,15 +14,6 @@
 #pragma comment(lib, "comctl32.lib")
 
 namespace {
-
-constexpr UINT WM_LOG = WM_APP + 1;
-constexpr UINT WM_ENROLL_DONE = WM_APP + 2;
-
-struct EnrollCtx {
-    HWND hwnd;
-    std::string nasUrl;
-    std::string mac;
-};
 
 bool IsElevated() {
     HANDLE token = nullptr;
@@ -72,73 +62,100 @@ void RefreshStatus(HWND hwnd, const std::string& mac) {
     else if (svc == "not_installed") svcText = L"未注册";
     else svcText = wrs::Utf8ToWide(svc);
 
-    std::wstring cert = wrs::crypto::HasValidHostCertificate(mac) ? L"有" : L"无";
+    std::wstring cert = !mac.empty() && wrs::crypto::HasValidHostCertificate(mac) ? L"有" : L"无";
     std::wstring status = L"服务: " + svcText + L"    主机证书: " + cert;
     SetDlgItemTextW(hwnd, IDC_STATUS, status.c_str());
 }
 
-void SaveConfigFromDlg(HWND hwnd) {
-    wrs::Config cfg;
-    cfg.Load();
+std::vector<wrs::NetworkAdapter> adapters;
+
+void LoadAdapters(HWND hwnd, const std::string& savedMac) {
+    adapters = wrs::GetPhysicalAdapters();
+    SendDlgItemMessageW(hwnd, IDC_MAC, CB_RESETCONTENT, 0, 0);
+    int selection = -1;
+    for (const auto& adapter : adapters) {
+        auto label = adapter.name + L" (" + wrs::Utf8ToWide(adapter.mac) + L")";
+        auto index = SendDlgItemMessageW(hwnd, IDC_MAC, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        if (index < 0) continue;
+        SendDlgItemMessageW(hwnd, IDC_MAC, CB_SETITEMDATA, index, &adapter - adapters.data());
+        if (adapter.mac == savedMac) selection = static_cast<int>(index);
+    }
+    SendDlgItemMessageW(hwnd, IDC_MAC, CB_SETCURSEL, selection, 0);
+    if (adapters.empty()) AppendLog(hwnd, L"未检测到已连接的物理以太网或 Wi-Fi 网卡。");
+}
+
+bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
+    auto selected = SendDlgItemMessageW(hwnd, IDC_MAC, CB_GETCURSEL, 0, 0);
+    if (selected == CB_ERR && requireAdapter && cfg.adapter_mac.empty()) {
+        LoadAdapters(hwnd, cfg.adapter_mac);
+        AppendLog(hwnd, L"请从下拉框选择物理网卡，再重试。");
+        SendDlgItemMessageW(hwnd, IDC_MAC, CB_SHOWDROPDOWN, TRUE, 0);
+        return false;
+    }
+    if (selected != CB_ERR) {
+        auto index = SendDlgItemMessageW(hwnd, IDC_MAC, CB_GETITEMDATA, selected, 0);
+        if (index < 0 || static_cast<size_t>(index) >= adapters.size()) return false;
+        const auto& mac = adapters[static_cast<size_t>(index)].mac;
+        if (mac != cfg.adapter_mac && wrs::manager::ServiceState() == "running") {
+            AppendLog(hwnd, L"请先停止服务，再更换网卡。");
+            return false;
+        }
+        cfg.adapter_mac = mac;
+    }
     cfg.nas_url = wrs::WideToUtf8(DlgText(hwnd, IDC_NAS_URL));
     int hostPort = _wtoi(DlgText(hwnd, IDC_NAS_HOST_PORT).c_str());
     if (hostPort > 0) cfg.nas_host_port = hostPort;
     int port = _wtoi(DlgText(hwnd, IDC_LISTEN_PORT).c_str());
     if (port > 0) cfg.listen_port = port;
-    cfg.Save();
-}
-
-DWORD WINAPI EnrollThread(LPVOID p) {
-    EnrollCtx* ctx = static_cast<EnrollCtx*>(p);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-    auto log = [hwnd = ctx->hwnd](const std::wstring& s) {
-        PostMessageW(hwnd, WM_LOG, 0, (LPARAM)new std::wstring(s));
-    };
-
-    std::string err;
-    bool ok = wrs::manager::Enroll(ctx->nasUrl, ctx->mac, log, err);
-    std::wstring msg = ok ? L"申请密钥成功" : wrs::Utf8ToWide("申请密钥失败: " + err);
-    PostMessageW(ctx->hwnd, WM_ENROLL_DONE, ok ? 1 : 0, (LPARAM)new std::wstring(msg));
-
-    CoUninitialize();
-    delete ctx;
-    return 0;
+    if (cfg.Save()) {
+        return true;
+    }
+    AppendLog(hwnd, L"配置写入失败：" + wrs::GetConfigPath());
+    return false;
 }
 
 INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_INITDIALOG: {
         wrs::SetLogFile(wrs::GetManagerLogPath());
-        std::string mac = wrs::GetPrimaryMacAddress();
-        SetDlgItemTextW(hwnd, IDC_MAC, wrs::Utf8ToWide(mac).c_str());
-
         wrs::Config cfg;
         cfg.Load();
+        LoadAdapters(hwnd, cfg.adapter_mac);
         SetDlgItemTextW(hwnd, IDC_NAS_URL, wrs::Utf8ToWide(cfg.nas_url).c_str());
         SetDlgItemTextW(hwnd, IDC_NAS_HOST_PORT, std::to_wstring(cfg.nas_host_port).c_str());
         SetDlgItemTextW(hwnd, IDC_LISTEN_PORT, std::to_wstring(cfg.listen_port).c_str());
 
-        RefreshStatus(hwnd, mac);
+        RefreshStatus(hwnd, cfg.adapter_mac);
         if (IsElevated()) {
-            AppendLog(hwnd, L"已以管理员身份运行。填写 NAS 地址后点「保存配置」，再「注册服务」并「申请密钥」。");
+            AppendLog(hwnd, L"已以管理员身份运行。填写 NAS 地址并选择网卡后，注册并启动服务。");
         } else {
-            AppendLog(hwnd, L"警告：当前不是管理员身份，「注册服务」和「申请密钥」需要管理员权限。请右键以管理员身份运行本工具。");
+            AppendLog(hwnd, L"警告：当前不是管理员身份，服务管理需要管理员权限。请右键以管理员身份运行本工具。");
         }
         return TRUE;
     }
 
     case WM_COMMAND: {
         int id = LOWORD(wParam);
-        std::string mac = wrs::GetPrimaryMacAddress();
+        wrs::Config cfg;
+        cfg.Load();
         switch (id) {
+        case IDC_MAC:
+            if (HIWORD(wParam) == CBN_DROPDOWN) {
+                auto selected = SendDlgItemMessageW(hwnd, IDC_MAC, CB_GETCURSEL, 0, 0);
+                auto index = SendDlgItemMessageW(hwnd, IDC_MAC, CB_GETITEMDATA, selected, 0);
+                auto mac = index >= 0 && static_cast<size_t>(index) < adapters.size()
+                    ? adapters[static_cast<size_t>(index)].mac : cfg.adapter_mac;
+                LoadAdapters(hwnd, mac);
+            }
+            break;
         case IDC_SAVE:
-            SaveConfigFromDlg(hwnd);
+            if (!SaveConfigFromDlg(hwnd, cfg, false)) break;
+            RefreshStatus(hwnd, cfg.adapter_mac);
             AppendLog(hwnd, L"配置已保存到 " + wrs::GetConfigPath());
             break;
 
         case IDC_REGISTER: {
-            SaveConfigFromDlg(hwnd);
+            if (!SaveConfigFromDlg(hwnd, cfg, true)) break;
             std::string err;
             if (wrs::manager::TrustCodeSigningCert(err)) {
                 AppendLog(hwnd, L"代码签名证书已导入受信任存储。");
@@ -160,7 +177,7 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else {
                 AppendLog(hwnd, wrs::Utf8ToWide("凭据提供程序注册失败: " + err));
             }
-            RefreshStatus(hwnd, mac);
+            RefreshStatus(hwnd, cfg.adapter_mac);
             break;
         }
         case IDC_UNREGISTER: {
@@ -175,52 +192,25 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else {
                 AppendLog(hwnd, wrs::Utf8ToWide("凭据提供程序卸载失败: " + err));
             }
-            RefreshStatus(hwnd, mac);
+            RefreshStatus(hwnd, cfg.adapter_mac);
             break;
         }
         case IDC_START: {
+            if (!SaveConfigFromDlg(hwnd, cfg, true)) break;
             std::string err;
             if (wrs::manager::StartWrsService(err)) AppendLog(hwnd, L"服务已启动。");
             else AppendLog(hwnd, wrs::Utf8ToWide(err));
-            RefreshStatus(hwnd, mac);
+            RefreshStatus(hwnd, cfg.adapter_mac);
             break;
         }
         case IDC_STOP: {
             std::string err;
             if (wrs::manager::StopWrsService(err)) AppendLog(hwnd, L"服务已停止。");
             else AppendLog(hwnd, wrs::Utf8ToWide(err));
-            RefreshStatus(hwnd, mac);
-            break;
-        }
-        case IDC_ENROLL: {
-            std::string nasUrl = wrs::WideToUtf8(DlgText(hwnd, IDC_NAS_URL));
-            if (nasUrl.empty()) {
-                AppendLog(hwnd, L"请先填写 NAS 地址。");
-                break;
-            }
-            SaveConfigFromDlg(hwnd);
-            EnableWindow(GetDlgItem(hwnd, IDC_ENROLL), FALSE);
-            AppendLog(hwnd, L"开始申请密钥 ...");
-
-            EnrollCtx* ctx = new EnrollCtx{hwnd, nasUrl, mac};
-            CreateThread(nullptr, 0, EnrollThread, ctx, 0, nullptr);
+            RefreshStatus(hwnd, cfg.adapter_mac);
             break;
         }
         }
-        return TRUE;
-    }
-
-    case WM_LOG: {
-        std::wstring* s = reinterpret_cast<std::wstring*>(lParam);
-        if (s) { AppendLog(hwnd, *s); delete s; }
-        return TRUE;
-    }
-
-    case WM_ENROLL_DONE: {
-        std::wstring* s = reinterpret_cast<std::wstring*>(lParam);
-        if (s) { AppendLog(hwnd, *s); delete s; }
-        EnableWindow(GetDlgItem(hwnd, IDC_ENROLL), TRUE);
-        RefreshStatus(hwnd, wrs::GetPrimaryMacAddress());
         return TRUE;
     }
 

@@ -58,30 +58,14 @@ std::string OsslErr() {
 // Write a text file (UTF-8 bytes) to %ProgramData%\WRS\<name>.
 bool WriteDataFile(const std::wstring& name, const std::string& content, std::string& err) {
     std::wstring path = GetDataDirectory() + L"\\" + name;
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        err = "写入 " + WideToUtf8(name) + " 失败 (" + std::to_string(GetLastError()) + ")";
-        return false;
-    }
-    DWORD written = 0;
-    WriteFile(h, content.data(), (DWORD)content.size(), &written, nullptr);
-    CloseHandle(h);
-    return true;
+    if (WriteProtectedFile(path, content)) return true;
+    err = "无法保存 " + WideToUtf8(name);
+    return false;
 }
 
 // Save host cert/key + CA as PEM files for the OpenSSL-based reverse listener.
-bool SavePemFiles(const std::string& certPem, EVP_PKEY* pkey, const std::string& caPem, std::string& err) {
+bool SavePemFiles(const std::string& certPem, const std::string& caPem, std::string& err) {
     if (!WriteDataFile(L"host-cert.pem", certPem, err)) return false;
-
-    BioPtr bio(BIO_new(BIO_s_mem()));
-    if (!bio || PEM_write_bio_PrivateKey(bio.get(), pkey, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
-        err = "私钥编码失败";
-        return false;
-    }
-    char* data = nullptr;
-    long len = BIO_get_mem_data(bio.get(), &data);
-    if (!WriteDataFile(L"host-key.pem", std::string(data, len), err)) return false;
 
     if (!caPem.empty() && !WriteDataFile(L"ca.pem", caPem, err)) return false;
     return true;
@@ -314,21 +298,66 @@ bool EnrollAndInstall(const std::string& mac,
                       EnrollSubmitFn submit,
                       std::string& err) {
     // 1. Generate ECDSA P-256 key pair.
-    EvpKeyPtr pkey(GenerateEcKey());
+    auto keyPath = GetDataDirectory() + L"\\host-key.pem";
+    FILE* existing = _wfopen(keyPath.c_str(), L"rb");
+    bool haveKeyFile = existing != nullptr;
+    EVP_PKEY* rawKey = nullptr;
+    if (existing) {
+        rawKey = PEM_read_PrivateKey(existing, nullptr, nullptr, nullptr);
+        fclose(existing);
+    } else if (GetFileAttributesW(keyPath.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) {
+        rawKey = GenerateEcKey();
+    }
+    bool migrateKey = haveKeyFile && GetFileAttributesW((GetDataDirectory() + L"\\nas-control.sha256").c_str()) ==
+                                      INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (rawKey && (!haveKeyFile || migrateKey)) {
+        BioPtr bio(BIO_new(BIO_s_mem()));
+        char* bytes = nullptr;
+        bool saved = bio && PEM_write_bio_PrivateKey(bio.get(), rawKey, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+        if (saved) {
+            long n = BIO_get_mem_data(bio.get(), &bytes);
+            saved = n > 0 && WriteProtectedFile(keyPath, std::string(bytes, n), migrateKey);
+        }
+        if (!saved) {
+            EVP_PKEY_free(rawKey);
+            err = "无法保存主机身份私钥";
+            return false;
+        }
+    }
+    EvpKeyPtr pkey(rawKey);
     if (!pkey) { err = "生成密钥对失败: " + OsslErr(); return false; }
 
     // 2. Build + sign CSR.
     std::string csrPem;
     if (!BuildCsr(mac, ips, pkey.get(), csrPem, err)) return false;
 
-    // 3. Submit (HTTP long-poll).
-    std::string certPem, caPem;
-    if (!submit(csrPem, certPem, caPem, err)) return false;
-    if (!HasPemBlock(certPem, "CERTIFICATE")) { err = "批准应答缺少证书"; return false; }
+    // 3. Submit the CSR.
+    std::string certPem, caPem, controlKey;
+    if (!submit(csrPem, certPem, caPem, controlKey, err)) return false;
+    if (!HasPemBlock(certPem, "CERTIFICATE")) { err = "签发响应缺少证书"; return false; }
 
     // 4. Validate chain + CN.
     if (!ValidateIssuedCert(certPem, caPem, mac, err)) return false;
+    X509Ptr issued(PemToCert(certPem));
+    if (!issued || X509_check_private_key(issued.get(), pkey.get()) != 1) {
+        err = "签发证书与本机私钥不匹配";
+        return false;
+    }
 
+    auto pinPath = GetDataDirectory() + L"\\nas-control.sha256";
+    FILE* pinFile = _wfopen(pinPath.c_str(), L"rb");
+    if (pinFile) {
+        char pin[65]{};
+        size_t n = fread(pin, 1, sizeof(pin), pinFile);
+        fclose(pinFile);
+        if (n != controlKey.size() || memcmp(pin, controlKey.data(), n) != 0) {
+            err = "NAS 控制公钥已更改，请核实并在本机重新配对";
+            return false;
+        }
+    } else if (errno != ENOENT || !WriteProtectedFile(pinPath, controlKey, false)) {
+        err = "无法读取 NAS 控制公钥";
+        return false;
+    }
     // 5. Remove any previous cert with the same CN (re-enrollment / CA rotation
     //    would otherwise leave multiple certs sharing one CN), install the CA, and
     //    import the new cert + key into LocalMachine\My.
@@ -338,18 +367,24 @@ bool EnrollAndInstall(const std::string& mac,
     if (!ImportCertWithKey(certPem, pkey.get(), err)) return false;
 
     // 6. Persist cert/key/CA as PEM for the OpenSSL reverse listener.
-    if (!SavePemFiles(certPem, pkey.get(), caPem, err))
-        Log(LogLevel::Warn, "保存 PEM 文件失败: %s", err.c_str());
-
-    return true;
+    return SavePemFiles(certPem, caPem, err);
 }
 
-bool HasListenerPemFiles() {
+bool HasListenerCertificate(const std::string& mac) {
     std::wstring dir = GetDataDirectory();
-    for (const wchar_t* name : { L"host-cert.pem", L"host-key.pem", L"ca.pem" }) {
+    for (const wchar_t* name : { L"host-cert.pem", L"host-key.pem", L"ca.pem", L"nas-control.sha256" }) {
         if (GetFileAttributesW((dir + L"\\" + name).c_str()) == INVALID_FILE_ATTRIBUTES)
             return false;
     }
+    FILE* file = _wfopen((dir + L"\\host-cert.pem").c_str(), L"rb");
+    if (!file) return false;
+    OsslPtr<X509, X509_free> cert(PEM_read_X509(file, nullptr, nullptr, nullptr));
+    fclose(file);
+    if (!cert) return false;
+    char cn[18]{};
+    if (X509_NAME_get_text_by_NID(X509_get_subject_name(cert.get()), NID_commonName,
+                                 cn, sizeof(cn)) != 17 || _stricmp(cn, mac.c_str()) != 0)
+        return false;
     return true;
 }
 

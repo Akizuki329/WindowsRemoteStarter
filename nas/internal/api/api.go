@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -18,7 +19,6 @@ import (
 
 	"wrs-nas/internal/ca"
 	"wrs-nas/internal/config"
-	"wrs-nas/internal/enrollment"
 	"wrs-nas/internal/le"
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
@@ -32,7 +32,7 @@ const (
 	codePushFailed   = 2003
 	codeHostOffline  = 2004
 	codeBadParam     = 2005
-	codeNotEnrolled  = 2006 // 证书申请未获批准
+	codeNotEnrolled  = 2006 // 证书注册授权失败
 )
 
 // cmdResult 密码下发结果记录。
@@ -44,14 +44,14 @@ type cmdResult struct {
 
 // Server 聚合各依赖并暴露 HTTP 处理器。
 type Server struct {
-	cfg    *config.Config
-	reg    *registry.Registry
-	queue  *passwordq.Queue
-	caMgr  *ca.Manager
-	enroll *enrollment.Manager
-	pusher *pusher.Client
-	leMgr  *le.Manager
-	webFS  fs.FS
+	identityMu sync.RWMutex
+	cfg        *config.Config
+	reg        *registry.Registry
+	queue      *passwordq.Queue
+	caMgr      *ca.Manager
+	pusher     *pusher.Client
+	leMgr      *le.Manager
+	webFS      fs.FS
 
 	// selfCert WRS 自签证书（主机端口 mTLS + 管理端口 LE 未启用时的兜底）。
 	selfCert tls.Certificate
@@ -62,7 +62,7 @@ type Server struct {
 
 // New 创建 API 服务实例。webFS 为前端静态资源，可为 nil；leMgr 可为 nil（未启用 LE）。
 func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
-	caMgr *ca.Manager, enrollMgr *enrollment.Manager, pushCli *pusher.Client,
+	caMgr *ca.Manager, pushCli *pusher.Client,
 	leMgr *le.Manager, webFS fs.FS) (*Server, error) {
 	if webFS == nil {
 		webFS = emptyFS{}
@@ -71,12 +71,15 @@ func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
 	if err != nil {
 		return nil, fmt.Errorf("加载 WRS 自签证书失败: %w", err)
 	}
+	selfCert.Leaf, err = x509.ParseCertificate(selfCert.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		cfg:      cfg,
 		reg:      reg,
 		queue:    queue,
 		caMgr:    caMgr,
-		enroll:   enrollMgr,
 		pusher:   pushCli,
 		leMgr:    leMgr,
 		webFS:    webFS,
@@ -101,9 +104,6 @@ func (s *Server) FrontHandler() http.Handler {
 	// 前端管理接口：Basic Auth
 	mux.Handle("GET /api/v1/hosts", s.basicAuth(http.HandlerFunc(s.handleListHosts)))
 	mux.Handle("DELETE /api/v1/hosts/{mac}", s.basicAuth(http.HandlerFunc(s.handleDeleteHost)))
-	mux.Handle("GET /api/v1/hosts/enrollments", s.basicAuth(http.HandlerFunc(s.handleListEnrollments)))
-	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/approve", s.basicAuth(http.HandlerFunc(s.handleApprove)))
-	mux.Handle("POST /api/v1/hosts/enrollments/{mac}/reject", s.basicAuth(http.HandlerFunc(s.handleReject)))
 	mux.Handle("POST /api/v1/hosts/{mac}/wake", s.basicAuth(http.HandlerFunc(s.handleWake)))
 	mux.Handle("POST /api/v1/hosts/{mac}/password", s.basicAuth(http.HandlerFunc(s.handlePassword)))
 	mux.Handle("POST /api/v1/hosts/{mac}/shutdown", s.basicAuth(http.HandlerFunc(s.handleShutdown)))
@@ -150,7 +150,7 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// 管理端口：浏览器访问（LE 证书免告警）与首次申请（TOFU）均无需客户端证书
+	// 管理端口：浏览器访问（LE 证书免告警）与首次申请（首次绑定公钥）均无需客户端证书
 	frontSrv := &http.Server{
 		Addr:    s.cfg.Server.Listen,
 		Handler: s.FrontHandler(),
@@ -198,11 +198,12 @@ func (s *Server) requireHostCert(r *http.Request) (string, error) {
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		return "", fmt.Errorf("缺少主机客户端证书")
 	}
-	cn := r.TLS.PeerCertificates[0].Subject.CommonName
-	if config.NormalizeMAC(cn) == "" {
-		return "", fmt.Errorf("客户端证书 CN 不是有效的主机标识")
+	cert := r.TLS.PeerCertificates[0]
+	mac := config.NormalizeMAC(cert.Subject.CommonName)
+	if s.reg.Get(mac).IdentityKey() != keyID(cert.RawSubjectPublicKeyInfo) {
+		return "", fmt.Errorf("主机公钥与登记记录不匹配，请重新申请证书")
 	}
-	return config.NormalizeMAC(cn), nil
+	return mac, nil
 }
 
 // basicAuth 中间件：校验 Basic Auth（bcrypt 哈希比对）。

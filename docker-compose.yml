@@ -66,7 +66,6 @@ services:
       # WRS_CA_KEY: /certs/ca.key
 
       # 可选：超时/有效期参数（秒）
-      # WRS_ENROLL_TIMEOUT_S: "60"
       # WRS_HOST_CERT_VALIDITY_S: "31536000"
       # WRS_WAKE_TIMEOUT_S: "300"
       # WRS_PASSWORD_TTL_S: "300"
