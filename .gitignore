@@ -15,6 +15,7 @@
 /cmake-build-debug/
 /windows/build/
 /.idea/
+/.vscode/
 *.log
 
 # 系统文件
