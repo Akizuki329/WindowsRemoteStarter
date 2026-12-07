@@ -175,6 +175,7 @@ cmake --build build/out --config Release
 | 文档 | 内容 |
 |---|---|
 | [`docs/design.md`](docs/design.md) | 总体设计、ADR、时序、安全、部署运维 |
+| [`docs/remote-desktop-design.md`](docs/remote-desktop-design.md) | 浏览器远程桌面可行性、Go + guacd 集成、家宽与中转验收 |
 | [`docs/https-api.md`](docs/https-api.md) | HTTPS 接口协议（v2，自动签发 + mTLS） |
 | [`docs/windows-build-deploy.md`](docs/windows-build-deploy.md) | Windows 端编译、签名、分发、全新环境部署、验收清单 |
 | [`docs/windows-fix-guide.md`](docs/windows-fix-guide.md) | Windows 登录循环事故修复指南 |
