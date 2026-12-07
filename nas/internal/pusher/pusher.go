@@ -178,6 +178,7 @@ func (c *Client) Ping(addr string) error {
 type HookStatus struct {
 	State    string  `json:"state"`
 	ExitCode *uint32 `json:"exit_code,omitempty"`
+	Error    string  `json:"error,omitempty"`
 }
 
 type HookResult struct {

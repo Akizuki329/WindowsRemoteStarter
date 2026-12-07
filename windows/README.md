@@ -153,3 +153,7 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 NAS 管理 API 使用现有管理认证。`GET /api/v1/hosts/{mac}/hooks` 返回 `hooks` 文件名数组，`POST /api/v1/hosts/{mac}/hooks/run` 接受 `{"name":"backup.ps1"}`。Windows 端通过现有 mTLS 监听器接受 `POST /api/v1/hooks` 和 `POST /api/v1/hooks/run`。
 
 列表同时返回 `hook_status`，以文件名为键。例如 `{"hooks":["backup.ps1"],"hook_status":{"backup.ps1":{"state":"failed","exit_code":2}},"ok":true}`。状态为 `idle`（本次服务启动后未执行）、`running`、`completed`（退出码 0）或 `failed`（启动失败或进程异常退出、退出码非零）。进程结束且退出码可读时返回 `exit_code`。同一脚本运行期间再次启动会返回冲突。执行状态保存在服务进程内，服务重启后重新计数。
+
+注册或修改 Hook 时，可以勾选「允许此版本使用 RemoteSigned」。管理工具保存该文件的 SHA-256，服务仅在内容匹配时对该脚本的 PowerShell 子进程设置 RemoteSigned。更改脚本后请核对内容，再次保存修改以重新授权。旧注册项和未勾选项沿用服务账户的执行策略。组策略优先，带有互联网来源标记的脚本仍受签名要求约束。授权适用于固定磁盘上的普通文件，路径不得经过重解析点。授权仅校验入口脚本，请将它加载的模块、配置及工作目录放在只有管理员和 SYSTEM 可写的位置。
+
+在「查看已注册」中选择脚本，点击「试运行」。这会让本机 Windows 服务实际执行一次脚本，使用与 NAS 相同的服务账户、权限、工作目录和运行状态。弹窗会自动更新至完成或失败，并显示可用的退出码。试运行要求管理员身份和已启动的新版服务。

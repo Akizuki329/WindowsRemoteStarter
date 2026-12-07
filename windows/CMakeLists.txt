@@ -14,6 +14,7 @@ add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECUR
 add_library(wrs_common STATIC
   common/wrs_util.cpp
   common/wrs_json.cpp
+  common/wrs_hook.cpp
   common/wrs_config.cpp
   common/wrs_crypto.cpp
   common/wrs_http.cpp

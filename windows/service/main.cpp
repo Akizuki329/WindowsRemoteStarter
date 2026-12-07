@@ -1,5 +1,6 @@
 // WRS — Windows service entry point (ServiceMain / CtrlHandler / SCM dispatch).
 #include "wrs_service.h"
+#include "pipe_server.h"
 #include "wrs_util.h"
 #include "wrs_protocol.h"
 
@@ -48,7 +49,13 @@ VOID WINAPI ServiceMain(DWORD, LPWSTR*) {
     wrs::Log(wrs::LogLevel::Info, "WRSHostService 启动");
 
     ReportStatus(SERVICE_RUNNING);
+    HANDLE trials = CreateThread(nullptr, 0, wrs::HookTrialServer, g_StopEvent, 0, nullptr);
     wrs::RunServiceWorker(g_StopEvent);
+    SetEvent(g_StopEvent);
+    if (trials) {
+        WaitForSingleObject(trials, INFINITE);
+        CloseHandle(trials);
+    }
 
     ReportStatus(SERVICE_STOPPED);
     CloseHandle(g_StopEvent);

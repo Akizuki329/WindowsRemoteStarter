@@ -1,4 +1,5 @@
 #include "pipe_server.h"
+#include "wrs_hook.h"
 
 #include "wrs_frame.h"
 #include "wrs_protocol.h"
@@ -32,6 +33,59 @@ bool WaitForPipeIO(HANDLE pipe, OVERLAPPED& operation, HANDLE stop, DWORD timeou
 }
 
 // ---------------------------------------------------------------------------
+// Local-only trial requests from the elevated manager. Use overlapped operations
+// so service shutdown can cancel a disconnected or stalled client.
+DWORD WINAPI HookTrialServer(void* arg) {
+    HANDLE stop = static_cast<HANDLE>(arg);
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;GA;;;SY)(A;;GRGW;;;BA)", SDDL_REVISION_1, &sd, nullptr)) return 1;
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+    HANDLE pipe = CreateNamedPipeW(kTrialPipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
+        PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 65536, 0, &sa);
+    LocalFree(sd);
+    if (pipe == INVALID_HANDLE_VALUE) return 1;
+    OVERLAPPED op{};
+    op.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    while (op.hEvent && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
+        ResetEvent(op.hEvent);
+        DWORD n = 0;
+        bool connected = ConnectNamedPipe(pipe, &op) || GetLastError() == ERROR_PIPE_CONNECTED;
+        if (!connected && GetLastError() == ERROR_IO_PENDING) {
+            HANDLE events[] = {stop, op.hEvent};
+            DWORD wait;
+            while ((wait = WaitForMultipleObjects(2, events, FALSE, 1000)) == WAIT_TIMEOUT)
+                RefreshHookProcesses();
+            if (wait == WAIT_OBJECT_0 + 1) connected = GetOverlappedResult(pipe, &op, &n, FALSE);
+            else {
+                CancelIoEx(pipe, &op);
+                GetOverlappedResult(pipe, &op, &n, TRUE);
+            }
+        }
+        if (connected) {
+            char request[65536];
+            ResetEvent(op.hEvent);
+            if ((ReadFile(pipe, request, sizeof(request), &n, &op) ||
+                 WaitForPipeIO(pipe, op, stop, 2000, n)) && n > 1 &&
+                (request[0] == 'R' || request[0] == 'S')) {
+                auto reply = LocalHookTrial(std::string(request + 1, n - 1), request[0] == 'R');
+                ResetEvent(op.hEvent);
+                if (WriteFile(pipe, reply.data(), static_cast<DWORD>(reply.size()), &n, &op) ||
+                    WaitForPipeIO(pipe, op, stop, 2000, n)) {
+                    // Let the client consume the response before disconnecting.
+                    ResetEvent(op.hEvent);
+                    if (!ReadFile(pipe, request, 1, &n, &op)) WaitForPipeIO(pipe, op, stop, 2000, n);
+                }
+            }
+        }
+        DisconnectNamedPipe(pipe);
+    }
+    if (op.hEvent) CloseHandle(op.hEvent);
+    CloseHandle(pipe);
+    return 0;
+}
+
 // PasswordHolder
 // ---------------------------------------------------------------------------
 PasswordHolder::PasswordHolder(int ttlSeconds) : ttlSeconds_(ttlSeconds) {

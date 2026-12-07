@@ -34,6 +34,10 @@ Config Config::FromJson(const std::string& text, bool* ok) {
         for (size_t i = 0; i < p->size(); ++i)
             if ((*p)[i].isString()) c.hooks.push_back((*p)[i].asString());
     }
+    for (const auto& path : c.hooks) {
+        if (const auto* hash = v["hook_hashes"].find(path); hash && hash->isString())
+            c.hookHashes[path] = hash->asString();
+    }
     if (auto* p = v.find("adapter_mac"); p && p->isString()) c.adapter_mac = p->asString();
     if (auto* p = v.find("nas_url"); p && p->isString()) c.nas_url = p->asString();
     if (auto* p = v.find("nas_host_port"); p && p->isNumber()) c.nas_host_port = (int)p->asInt();
@@ -70,6 +74,9 @@ std::string Config::ToJson() const {
     auto scripts = json::Value::MakeArray();
     for (const auto& path : hooks) scripts.push_back(json::Value::StrVal(path));
     o.set("hooks", scripts);
+    auto hashes = json::Value::MakeObject();
+    for (const auto& [path, hash] : hookHashes) hashes.set(path, json::Value::StrVal(hash));
+    o.set("hook_hashes", hashes);
     o.set("adapter_mac", json::Value::StrVal(adapter_mac));
     o.set("nas_url", json::Value::StrVal(nas_url));
     o.set("nas_host_port", json::Value::IntVal(nas_host_port));

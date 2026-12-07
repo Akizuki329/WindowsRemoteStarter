@@ -298,7 +298,7 @@ function bindEvents() {
           const code = status?.exit_code == null ? '' : '（退出码 ' + status.exit_code + '）';
           return '<label class="radio-row"><input type="radio" name="hook-choice" value="' +
             index + '"' + (index === 0 ? ' checked' : '') + '> ' + escapeHtml(name) +
-            ' · ' + label + code + '</label>';
+            ' · ' + label + code + (status?.error ? ' · ' + escapeHtml(status.error) : '') + '</label>';
         });
         showModal({
           title: 'Windows Hook',

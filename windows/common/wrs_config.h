@@ -3,6 +3,7 @@
 
 #include <string>
 #include <vector>
+#include <map>
 
 namespace wrs {
 
@@ -11,6 +12,7 @@ struct Config {
     std::string adapter_mac;
     std::string nas_lan_ip;
     std::vector<std::string> hooks;
+    std::map<std::string, std::string> hookHashes;
     int         nas_host_port = 8444;                // NAS host mTLS port (register/heartbeat)
     int         listen_port = 15888;                 // host reverse-delivery listener
     int         register_retry_s = 3;

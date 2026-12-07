@@ -2,6 +2,9 @@
 // Accepts NAS connections on <listen_port>, requires a client certificate signed
 // by our private CA, and routes POST /api/v1/{password,shutdown,ping}.
 #include "listener.h"
+#include "wrs_hook.h"
+#include <mutex>
+#include <memory>
 
 #include "wrs_json.h"
 #include "wrs_config.h"
@@ -156,8 +159,10 @@ SSL_CTX* LoadSslCtx() {
     return ctx;
 }
 
-// The reverse listener serializes requests on its worker thread.
+std::mutex hookMutex;
 struct HookRun {
+    std::unique_ptr<LockedScript> locked;
+    std::string error;
     HANDLE process = nullptr;
     const char* state = "idle";
     DWORD exitCode = 0;
@@ -173,12 +178,13 @@ struct HookRun {
         state = hasExitCode && exitCode == 0 ? "completed" : "failed";
         CloseHandle(process);
         process = nullptr;
+        locked.reset();
     }
 };
 
 std::map<std::string, HookRun> hookRuns;
 
-HANDLE StartHook(const std::filesystem::path& script) {
+HANDLE StartHook(const std::filesystem::path& script, bool approved) {
     wchar_t system[MAX_PATH]{};
     UINT length = GetSystemDirectoryW(system, MAX_PATH);
     if (!length || length >= MAX_PATH || !script.is_absolute() ||
@@ -186,13 +192,41 @@ HANDLE StartHook(const std::filesystem::path& script) {
         script.native().find(L'"') != std::wstring::npos ||
         GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
     auto exe = std::filesystem::path(system) / L"WindowsPowerShell\\v1.0\\powershell.exe";
-    auto command = L"\"" + exe.wstring() + L"\" -NoProfile -NonInteractive -File \"" + script.wstring() + L"\"";
+    auto command = L"\"" + exe.wstring() + L"\" -NoProfile -NonInteractive " +
+                   (approved ? L"-ExecutionPolicy RemoteSigned " : L"") + L"-File \"" + script.wstring() + L"\"";
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                         nullptr, script.parent_path().c_str(), &startup, &process)) return nullptr;
     CloseHandle(process.hThread);
     return process.hProcess;
+}
+
+int LaunchRegisteredHook(const Config& config, const std::string& entry, HookRun& run) {
+    if (run.process) return 409;
+    run.hasExitCode = false;
+    run.error.clear();
+    run.state = "failed";
+    std::filesystem::path script(Utf8ToWide(entry));
+    auto approval = config.hookHashes.find(entry);
+    bool approved = approval != config.hookHashes.end();
+    if (approved) {
+        auto locked = std::make_unique<LockedScript>();
+        auto hash = locked->Hash(script);
+        if (hash.empty() || hash != approval->second) {
+            run.error = "脚本已更改或无法锁定，请核对路径和内容后重新授权";
+            return 403;
+        }
+        run.locked = std::move(locked);
+    }
+    run.process = StartHook(script, approved);
+    if (!run.process) {
+        run.locked.reset();
+        run.error = "无法启动 PowerShell，请检查脚本路径和服务账户权限";
+        return 500;
+    }
+    run.state = "running";
+    return 200;
 }
 
 void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDLE serviceStopEvent) {
@@ -231,6 +265,7 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
         bool listHooks = firstLine == "POST /api/v1/hooks HTTP/1.1";
         bool runHook = firstLine == "POST /api/v1/hooks/run HTTP/1.1";
         if (listHooks || runHook) {
+            std::lock_guard<std::mutex> guard(hookMutex);
             Config config;
             json::Value input;
             auto statuses = json::Value::MakeObject();
@@ -240,7 +275,8 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
                 (json::Value::Parse(body, input) && input["name"].isString()));
             if (valid) {
                 for (auto it = hookRuns.begin(); it != hookRuns.end();) {
-                    if (std::find(config.hooks.begin(), config.hooks.end(), it->first) == config.hooks.end())
+                    it->second.Refresh();
+                    if (!it->second.process && std::find(config.hooks.begin(), config.hooks.end(), it->first) == config.hooks.end())
                         it = hookRuns.erase(it);
                     else ++it;
                 }
@@ -254,17 +290,12 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
                         auto info = json::Value::MakeObject();
                         info.set("state", json::Value::StrVal(run.state));
                         if (run.hasExitCode) info.set("exit_code", json::Value::IntVal(run.exitCode));
+                        if (!run.error.empty()) info.set("error", json::Value::StrVal(run.error));
                         statuses.set(name, info);
                     } else if (input["name"].asString() == name) {
-                        if (run.process) {
-                            statusCode = 409;
-                            result.set("msg", json::Value::StrVal("脚本正在执行"));
-                        } else {
-                            run.process = StartHook(script);
-                            run.hasExitCode = false;
-                            run.state = run.process ? "running" : "failed";
-                            statusCode = run.process ? 200 : 500;
-                        }
+                        statusCode = LaunchRegisteredHook(config, entry, run);
+                        if (statusCode != 200) result.set("msg", json::Value::StrVal(
+                            statusCode == 409 ? "脚本正在执行" : run.error));
                         break;
                     }
                 }
@@ -401,6 +432,26 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
 }
 
 } // namespace
+
+std::string LocalHookTrial(const std::string& path, bool start) {
+    std::lock_guard<std::mutex> guard(hookMutex);
+    Config config;
+    if (!config.Load() || std::find(config.hooks.begin(), config.hooks.end(), path) == config.hooks.end())
+        return "脚本未注册，请先保存";
+    auto& run = hookRuns[path];
+    run.Refresh();
+    if (start) LaunchRegisteredHook(config, path, run);
+    if (!run.error.empty()) return run.error;
+    if (run.process) return "执行中";
+    if (run.hasExitCode) return std::string(run.exitCode ? "执行失败" : "已完成") +
+        "（退出码 " + std::to_string(run.exitCode) + "）";
+    return run.state == std::string("failed") ? "执行失败" : "未执行";
+}
+
+void RefreshHookProcesses() {
+    std::lock_guard<std::mutex> guard(hookMutex);
+    for (auto& entry : hookRuns) entry.second.Refresh();
+}
 
 // ---------------------------------------------------------------------------
 // Listener

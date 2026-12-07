@@ -1,5 +1,6 @@
 // WRS — Win32 dialog for service management and host configuration.
 #include "resource.h"
+#include "wrs_hook.h"
 #include "manager.h"
 #include "wrs_config.h"
 #include "wrs_crypto.h"
@@ -160,6 +161,22 @@ bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
             return false;
         }
     }
+    if (!IsElevated()) {
+        MessageBoxW(hwnd, L"请以管理员身份注册或修改 Hook。", L"Hook", MB_ICONERROR);
+        return false;
+    }
+    auto key = wrs::WideToUtf8(value);
+    std::string hash;
+    if (IsDlgButtonChecked(hwnd, IDC_HOOK_ALLOW) == BST_CHECKED) {
+        wrs::LockedScript script;
+        hash = script.Hash(path);
+        if (hash.empty()) {
+            MessageBoxW(hwnd, L"无法锁定并读取本地脚本。请选择固定磁盘上的常规文件，避免链接目录。", L"授权失败", MB_ICONERROR);
+            return false;
+        }
+    }
+    if (index < cfg.hooks.size()) cfg.hookHashes.erase(cfg.hooks[index]);
+    if (!hash.empty()) cfg.hookHashes[key] = hash;
     if (index == cfg.hooks.size()) cfg.hooks.push_back(wrs::WideToUtf8(value));
     else cfg.hooks[index] = wrs::WideToUtf8(value);
     if (cfg.Save()) return true;
@@ -167,10 +184,27 @@ bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
     return false;
 }
 
+std::wstring TrialRequest(const std::string& path, bool start) {
+    if (!WaitNamedPipeW(wrs::kTrialPipe, 500)) return L"无法连接试运行接口，请确认新版服务已启动。";
+    HANDLE pipe = CreateFileW(wrs::kTrialPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return L"无法连接服务，请以管理员身份运行管理工具。";
+    std::string request = (start ? "R" : "S") + path;
+    DWORD n = 0;
+    char reply[2048]{};
+    bool ok = WriteFile(pipe, request.data(), static_cast<DWORD>(request.size()), &n, nullptr) &&
+              ReadFile(pipe, reply, sizeof(reply), &n, nullptr);
+    CloseHandle(pipe);
+    return ok ? wrs::Utf8ToWide(std::string(reply, n)) : L"试运行通信失败，请检查服务状态。";
+}
+
 void SelectHook(HWND hwnd, wrs::Config& cfg, int index) {
     bool selected = index >= 0 && static_cast<size_t>(index) < cfg.hooks.size();
     SetDlgItemTextW(hwnd, IDC_HOOKS, selected ? wrs::Utf8ToWide(cfg.hooks[index]).c_str() : L"");
-    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE})
+    CheckDlgButton(hwnd, IDC_HOOK_ALLOW, selected && cfg.hookHashes.count(cfg.hooks[index]) ? BST_CHECKED : BST_UNCHECKED);
+    KillTimer(hwnd, 1);
+    SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"");
+    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE, IDC_HOOK_ALLOW, IDC_HOOK_TRIAL})
         EnableWindow(GetDlgItem(hwnd, id), selected);
 }
 
@@ -190,17 +224,31 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         EndDialog(hwnd, 0);
         return TRUE;
     }
-    if (msg != WM_COMMAND || !cfg) return FALSE;
+    if ((msg != WM_COMMAND && msg != WM_TIMER) || !cfg) return FALSE;
     int index = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_GETCURSEL, 0, 0));
     if (index < 0 || static_cast<size_t>(index) >= cfg->hooks.size()) return FALSE;
     if (LOWORD(wp) == IDC_HOOK_LIST && HIWORD(wp) == LBN_SELCHANGE) {
         SelectHook(hwnd, *cfg, index);
         return TRUE;
     }
+    if (msg == WM_TIMER || LOWORD(wp) == IDC_HOOK_TRIAL) {
+        bool start = msg == WM_COMMAND;
+        if (start && (DlgText(hwnd, IDC_HOOKS) != wrs::Utf8ToWide(cfg->hooks[index]) ||
+            (IsDlgButtonChecked(hwnd, IDC_HOOK_ALLOW) == BST_CHECKED) != (cfg->hookHashes.count(cfg->hooks[index]) != 0))) {
+            SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请先保存修改，再试运行。");
+            return TRUE;
+        }
+        auto status = TrialRequest(cfg->hooks[index], start);
+        SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, status.c_str());
+        if (status == L"执行中") SetTimer(hwnd, 1, 750, nullptr);
+        else KillTimer(hwnd, 1);
+        return TRUE;
+    }
     auto updated = *cfg;
     if (LOWORD(wp) == IDC_HOOK_UPDATE) {
         if (!SaveHook(hwnd, updated, index)) return TRUE;
     } else if (LOWORD(wp) == IDC_HOOK_REMOVE) {
+        updated.hookHashes.erase(updated.hooks[index]);
         updated.hooks.erase(updated.hooks.begin() + index);
         if (!updated.Save()) {
             MessageBoxW(hwnd, L"删除失败，请检查配置文件的写入权限。", L"已注册 Hook", MB_ICONERROR);
@@ -251,6 +299,7 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             break;
         case IDC_HOOK_REGISTER:
             if (SaveHook(hwnd, cfg, cfg.hooks.size())) {
+                CheckDlgButton(hwnd, IDC_HOOK_ALLOW, BST_UNCHECKED);
                 SetDlgItemTextW(hwnd, IDC_HOOKS, L"");
                 AppendLog(hwnd, L"已注册 Hook：" + wrs::Utf8ToWide(cfg.hooks.back()));
             }

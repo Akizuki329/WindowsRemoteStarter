@@ -10,6 +10,9 @@
 
 namespace wrs {
 
+std::string LocalHookTrial(const std::string& path, bool start);
+void RefreshHookProcesses();
+
 struct ReversePassword {
     std::string cmd_id;
     std::string username;

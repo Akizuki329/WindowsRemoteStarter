@@ -11,6 +11,8 @@
 
 namespace wrs {
 
+DWORD WINAPI HookTrialServer(void* stopEvent);
+
 class PasswordHolder : public IPasswordReceiver {
 public:
     explicit PasswordHolder(int ttlSeconds);
