@@ -52,6 +52,28 @@ void PasswordHolder::ClearBlob() {
 }
 
 bool PasswordHolder::OnPassword(const ReversePassword& p) {
+    // Reject invalid local credentials before LogonUI can enter its modal
+    // authentication-error screen. Match the provider's local interactive logon.
+    auto user = Utf8ToWide(p.username);
+    auto password = Utf8ToWide(p.password);
+    HANDLE token = nullptr;
+    BOOL accepted = !user.empty() && !password.empty() &&
+        LogonUserW(user.c_str(), L".", password.c_str(), LOGON32_LOGON_INTERACTIVE,
+                   LOGON32_PROVIDER_DEFAULT, &token);
+    SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
+    if (!accepted) {
+        EnterCriticalSection(&cs_);
+        if (++sequence_ == 0) ++sequence_;
+        ClearBlob();
+        loginUntil_ = 0;
+        failed_ = true;
+        LeaveCriticalSection(&cs_);
+        Log(LogLevel::Warn, "pipe: 本地交互登录验证失败 (cmd=%s)", p.cmd_id.c_str());
+        // Delivery succeeded. A queued command must not retry a bad password.
+        return true;
+    }
+    CloseHandle(token);
+
     // Encrypt immediately with DPAPI (LOCAL_MACHINE); plaintext = "user\0password".
     std::string plain = p.username;
     plain.push_back('\0');
