@@ -30,6 +30,7 @@ public:
     HANDLE StopEvent() const { return _stopEvent; }
 
 private:
+    SRWLOCK _eventsLock = SRWLOCK_INIT;
     long _cRef = 1;
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus = CPUS_INVALID;
     ICredentialProviderEvents* _pcpe = nullptr;

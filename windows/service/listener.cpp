@@ -4,6 +4,10 @@
 #include "listener.h"
 
 #include "wrs_json.h"
+#include "wrs_config.h"
+#include <filesystem>
+#include <algorithm>
+#include <map>
 #include "wrs_protocol.h"
 #include "wrs_util.h"
 
@@ -152,6 +156,45 @@ SSL_CTX* LoadSslCtx() {
     return ctx;
 }
 
+// The reverse listener serializes requests on its worker thread.
+struct HookRun {
+    HANDLE process = nullptr;
+    const char* state = "idle";
+    DWORD exitCode = 0;
+    bool hasExitCode = false;
+
+    ~HookRun() { if (process) CloseHandle(process); }
+
+    void Refresh() {
+        if (!process) return;
+        DWORD wait = WaitForSingleObject(process, 0);
+        if (wait == WAIT_TIMEOUT) return;
+        hasExitCode = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &exitCode);
+        state = hasExitCode && exitCode == 0 ? "completed" : "failed";
+        CloseHandle(process);
+        process = nullptr;
+    }
+};
+
+std::map<std::string, HookRun> hookRuns;
+
+HANDLE StartHook(const std::filesystem::path& script) {
+    wchar_t system[MAX_PATH]{};
+    UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH || !script.is_absolute() ||
+        _wcsicmp(script.extension().c_str(), L".ps1") ||
+        script.native().find(L'"') != std::wstring::npos ||
+        GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+    auto exe = std::filesystem::path(system) / L"WindowsPowerShell\\v1.0\\powershell.exe";
+    auto command = L"\"" + exe.wstring() + L"\" -NoProfile -NonInteractive -File \"" + script.wstring() + L"\"";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, script.parent_path().c_str(), &startup, &process)) return nullptr;
+    CloseHandle(process.hThread);
+    return process.hProcess;
+}
+
 void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDLE serviceStopEvent) {
     int timeout = 10000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
@@ -185,7 +228,55 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
         size_t hdrEnd = request.find("\r\n\r\n");
         std::string body = (hdrEnd == std::string::npos) ? "" : request.substr(hdrEnd + 4);
 
-        if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/password") != std::string::npos) {
+        bool listHooks = firstLine == "POST /api/v1/hooks HTTP/1.1";
+        bool runHook = firstLine == "POST /api/v1/hooks/run HTTP/1.1";
+        if (listHooks || runHook) {
+            Config config;
+            json::Value input;
+            auto statuses = json::Value::MakeObject();
+            auto names = json::Value::MakeArray();
+            auto result = json::Value::MakeObject();
+            bool valid = config.Load() && (listHooks ||
+                (json::Value::Parse(body, input) && input["name"].isString()));
+            if (valid) {
+                for (auto it = hookRuns.begin(); it != hookRuns.end();) {
+                    if (std::find(config.hooks.begin(), config.hooks.end(), it->first) == config.hooks.end())
+                        it = hookRuns.erase(it);
+                    else ++it;
+                }
+                for (const auto& entry : config.hooks) {
+                    std::filesystem::path script(Utf8ToWide(entry));
+                    auto name = WideToUtf8(script.filename().wstring());
+                    auto& run = hookRuns[entry];
+                    run.Refresh();
+                    if (listHooks) {
+                        names.push_back(json::Value::StrVal(name));
+                        auto info = json::Value::MakeObject();
+                        info.set("state", json::Value::StrVal(run.state));
+                        if (run.hasExitCode) info.set("exit_code", json::Value::IntVal(run.exitCode));
+                        statuses.set(name, info);
+                    } else if (input["name"].asString() == name) {
+                        if (run.process) {
+                            statusCode = 409;
+                            result.set("msg", json::Value::StrVal("脚本正在执行"));
+                        } else {
+                            run.process = StartHook(script);
+                            run.hasExitCode = false;
+                            run.state = run.process ? "running" : "failed";
+                            statusCode = run.process ? 200 : 500;
+                        }
+                        break;
+                    }
+                }
+                if (listHooks) {
+                    statusCode = 200;
+                    result.set("hooks", names);
+                    result.set("hook_status", statuses);
+                }
+            }
+            result.set("ok", json::Value::BoolVal(statusCode == 200));
+            responseBody = result.Dump();
+        } else if (StartsWithI(firstLine, "POST ") && firstLine.find("/api/v1/password") != std::string::npos) {
             json::Value v;
             std::string perr;
             if (json::Value::Parse(body, v, &perr) && v.isObject()) {
@@ -270,7 +361,8 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
         }
     }
 
-    std::string reason = (statusCode == 200) ? "OK" : "Not Found";
+    std::string reason = statusCode == 200 ? "OK" : statusCode == 409 ? "Conflict" :
+                         statusCode == 500 ? "Internal Server Error" : "Not Found";
     std::string resp = "HTTP/1.1 " + std::to_string(statusCode) + " " + reason + "\r\n" +
                        "Content-Type: application/json\r\n" +
                        "Content-Length: " + std::to_string(responseBody.size()) + "\r\n" +

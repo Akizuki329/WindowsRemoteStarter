@@ -363,7 +363,7 @@ func TestHeartbeatFlow(t *testing.T) {
 	}
 }
 
-func TestRefreshReportsWindowsLoginState(t *testing.T) {
+func TestWindowsProbeAndHooks(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()
 	defer env.host.Close()
@@ -371,6 +371,19 @@ func TestRefreshReportsWindowsLoginState(t *testing.T) {
 
 	states := make(chan string, 1)
 	host := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/hooks":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "hooks": []string{"backup.ps1"}, "hook_status": map[string]any{"backup.ps1": map[string]any{"state": "failed", "exit_code": 17}}})
+			return
+		case "/api/v1/hooks/run":
+			var payload map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload["name"] != "backup.ps1" {
+				http.Error(w, "unknown hook", http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+			return
+		}
 		select {
 		case state := <-states:
 			_ = json.NewEncoder(w).Encode(map[string]string{"login_state": state})
@@ -402,7 +415,27 @@ func TestRefreshReportsWindowsLoginState(t *testing.T) {
 		t.Fatalf("register = %d: %s", resp.StatusCode, raw)
 	}
 
-	for _, state := range []string{"logged_out", "logging_in", "logged_in", "unknown"} {
+	hooksURL := env.front.URL + "/api/v1/hosts/" + testMAC + "/hooks"
+	resp, raw = doReq(t, env.noCert, http.MethodGet, hooksURL, "admin", "admin-pass", nil)
+	var listed struct {
+		Hooks  []string
+		Status map[string]pusher.HookStatus `json:"hook_status"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &listed) != nil ||
+		len(listed.Hooks) != 1 || listed.Hooks[0] != "backup.ps1" {
+		t.Fatalf("list hooks = %d: %s", resp.StatusCode, raw)
+	}
+	if status := listed.Status["backup.ps1"]; status.State != "failed" || status.ExitCode == nil || *status.ExitCode != 17 {
+		t.Fatalf("unexpected hook status: %s", raw)
+	}
+	for name, want := range map[string]int{"backup.ps1": http.StatusOK, "missing.ps1": http.StatusBadGateway} {
+		resp, raw = doReq(t, env.noCert, http.MethodPost, hooksURL+"/run", "admin", "admin-pass", map[string]string{"name": name})
+		if resp.StatusCode != want {
+			t.Fatalf("run %s = %d: %s", name, resp.StatusCode, raw)
+		}
+	}
+
+	for _, state := range []string{"logged_out", "awaiting_provider", "logging_in", "login_failed", "logged_in", "unknown"} {
 		if state != "unknown" {
 			states <- state
 		}

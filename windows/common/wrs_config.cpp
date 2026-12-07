@@ -29,6 +29,11 @@ Config Config::FromJson(const std::string& text, bool* ok) {
         if (ok) *ok = false;
         return c;
     }
+    if (auto* p = v.find("nas_lan_ip"); p && p->isString()) c.nas_lan_ip = p->asString();
+    if (auto* p = v.find("hooks"); p && p->isArray()) {
+        for (size_t i = 0; i < p->size(); ++i)
+            if ((*p)[i].isString()) c.hooks.push_back((*p)[i].asString());
+    }
     if (auto* p = v.find("adapter_mac"); p && p->isString()) c.adapter_mac = p->asString();
     if (auto* p = v.find("nas_url"); p && p->isString()) c.nas_url = p->asString();
     if (auto* p = v.find("nas_host_port"); p && p->isNumber()) c.nas_host_port = (int)p->asInt();
@@ -49,19 +54,22 @@ std::string Config::HostUrl() const {
     size_t hostStart = scheme + 3;
     size_t slash = u.find('/', hostStart);
     size_t hostEnd = (slash == std::string::npos) ? u.size() : slash;
-    // Strip an existing ":port" from the authority part.
-    size_t portColon = u.rfind(':', hostEnd);
-    if (portColon != std::string::npos && portColon > hostStart) {
-        // there is a port (no ']' for IPv6 handling here; assume host:port form)
-        u = u.substr(0, portColon);
+    std::string host = u.substr(hostStart, hostEnd - hostStart);
+    if (!nas_lan_ip.empty()) {
+        host = nas_lan_ip.find(':') == std::string::npos ? nas_lan_ip : "[" + nas_lan_ip + "]";
+    } else {
+        auto port = host.find(':', !host.empty() && host.front() == '[' ? host.find(']') : 0);
+        if (port != std::string::npos) host.resize(port);
     }
-    u += ":" + std::to_string(nas_host_port);
-    if (slash != std::string::npos) u += nas_url.substr(slash);
-    return u;
+    return u.substr(0, hostStart) + host + ":" + std::to_string(nas_host_port) + u.substr(hostEnd);
 }
 
 std::string Config::ToJson() const {
     json::Value o = json::Value::MakeObject();
+    o.set("nas_lan_ip", json::Value::StrVal(nas_lan_ip));
+    auto scripts = json::Value::MakeArray();
+    for (const auto& path : hooks) scripts.push_back(json::Value::StrVal(path));
+    o.set("hooks", scripts);
     o.set("adapter_mac", json::Value::StrVal(adapter_mac));
     o.set("nas_url", json::Value::StrVal(nas_url));
     o.set("nas_host_port", json::Value::IntVal(nas_host_port));

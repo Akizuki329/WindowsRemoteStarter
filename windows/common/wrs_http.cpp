@@ -1,6 +1,7 @@
 #include "wrs_http.h"
 
 #include "wrs_json.h"
+#include "wrs_config.h"
 #include "wrs_protocol.h"
 #include "wrs_util.h"
 
@@ -83,7 +84,10 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
     std::wstring pathW;
     if (uc.dwUrlPathLength > 0) pathW.assign(urlPath, uc.dwUrlPathLength); else pathW = L"/";
 
-    HINTERNET hSession = WinHttpOpen(L"WRS/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    Config config;
+    config.Load();
+    auto destination = ToWide(config.nas_lan_ip);
+    HINTERNET hSession = WinHttpOpen(L"WRS/1.0", destination.empty() ? WINHTTP_ACCESS_TYPE_DEFAULT_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) { r.error = "WinHttpOpen 失败"; return r; }
     WinHttpSetTimeouts(hSession, 10000, 10000, timeoutMs, timeoutMs);
@@ -99,6 +103,15 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
     if (!hReq) {
         r.error = "WinHttpOpenRequest 失败 (" + WideToUtf8(hostW) + ")";
         if (hConn) WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return r;
+    }
+
+    if (!destination.empty() && clientCertThumbprint.empty() && !WinHttpSetOption(hReq, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
+            destination.data(), static_cast<DWORD>((destination.size() + 1) * sizeof(wchar_t)))) {
+        r.error = "无法设置 NAS 内网地址 (错误 " + std::to_string(GetLastError()) + ")";
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
         WinHttpCloseHandle(hSession);
         return r;
     }

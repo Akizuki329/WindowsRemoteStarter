@@ -79,6 +79,43 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleHooks(w http.ResponseWriter, r *http.Request) {
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	host := s.reg.Get(mac)
+	if host == nil {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+		return
+	}
+	var input struct {
+		Name string `json:"name"`
+	}
+	if r.Method == http.MethodPost && (decodeBody(r, &input) != nil || input.Name == "") {
+		writeErr(w, http.StatusBadRequest, codeBadParam, "缺少 Hook 名称")
+		return
+	}
+	client := s.pusher.ForHost(mac, host.IdentityKey())
+	for _, addr := range host.ListenAddrs() {
+		if input.Name != "" {
+			// Probe before dispatch. Never replay a launch after an ambiguous response.
+			if err := client.Ping(addr); err != nil {
+				continue
+			}
+		}
+		result, err := client.Hooks(addr, input.Name)
+		if err == nil {
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		if input.Name != "" {
+			writeErr(w, http.StatusBadGateway, codePushFailed, err.Error())
+			return
+		}
+	}
+	writeErr(w, http.StatusBadGateway, codePushFailed, "无法访问 Windows Hook 接口")
+}
+
 // handleShutdown 下发关机/重启命令（Basic Auth）。下发成功后不自动改状态——
 // 由前端「刷新」主动探测确认结果（主机无回应即已关机）。
 // 多网卡场景：按候选地址顺序 fallback（首选可达 IP 优先）。

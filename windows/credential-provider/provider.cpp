@@ -8,8 +8,7 @@ namespace {
 
 DWORD WINAPI PipeThreadProc(LPVOID p) {
     CProvider* self = static_cast<CProvider*>(p);
-    bool got = wrs::cp::PipeClientLoop(self->StopEvent());
-    if (got) self->NotifyPasswordReady();
+    while (wrs::cp::PipeClientLoop(self->StopEvent())) self->NotifyPasswordReady();
     return 0;
 }
 
@@ -20,7 +19,7 @@ CProvider::CProvider() = default;
 CProvider::~CProvider() {
     if (_stopEvent) SetEvent(_stopEvent);
     if (_pipeThread) {
-        WaitForSingleObject(_pipeThread, 3000);
+        WaitForSingleObject(_pipeThread, INFINITE);
         CloseHandle(_pipeThread);
     }
     if (_stopEvent) CloseHandle(_stopEvent);
@@ -62,16 +61,18 @@ HRESULT CProvider::SetSerialization(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALI
 }
 
 HRESULT CProvider::Advise(ICredentialProviderEvents* pcpe, UINT_PTR upAdviseContext) {
-    if (_pcpe) _pcpe->Release();
+    if (pcpe) pcpe->AddRef();
+    AcquireSRWLockExclusive(&_eventsLock);
+    auto previous = _pcpe;
     _pcpe = pcpe;
-    if (_pcpe) _pcpe->AddRef();
     _upAdviseContext = upAdviseContext;
+    ReleaseSRWLockExclusive(&_eventsLock);
+    if (previous) previous->Release();
     return S_OK;
 }
 
 HRESULT CProvider::UnAdvise() {
-    if (_pcpe) { _pcpe->Release(); _pcpe = nullptr; }
-    return S_OK;
+    return Advise(nullptr, 0);
 }
 
 HRESULT CProvider::GetFieldDescriptorCount(DWORD* pdwCount) {
@@ -94,7 +95,7 @@ HRESULT CProvider::GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* 
 
     std::wstring user, pass;
     uint32_t sequence = 0;
-    if (wrs::cp::State().Get(user, pass, sequence) && wrs::cp::State().FailureCount() == 0) {
+    if (wrs::cp::State().Get(user, pass, sequence)) {
         *pdwCount = 1;
         *pdwDefault = 0;
         *pbAutoLogonWithDefault = TRUE;   // auto-submit
@@ -118,9 +119,13 @@ HRESULT CProvider::GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential*
 }
 
 void CProvider::NotifyPasswordReady() {
-    // Tell LogonUI to re-enumerate: the password arrived (possibly after the
-    // initial GetCredentialCount timed out). Call on the pipe thread; the raw
-    // pointer is acceptable here because LogonUI's events object is free-threaded
-    // in practice, and this is the standard CP notification path.
-    if (_pcpe) _pcpe->CredentialsChanged(_upAdviseContext);
+    AcquireSRWLockShared(&_eventsLock);
+    auto events = _pcpe;
+    auto context = _upAdviseContext;
+    if (events) events->AddRef();
+    ReleaseSRWLockShared(&_eventsLock);
+    if (events) {
+        events->CredentialsChanged(context);
+        events->Release();
+    }
 }

@@ -82,6 +82,7 @@ bool PasswordHolder::OnPassword(const ReversePassword& p) {
     if (++sequence_ == 0) ++sequence_;
     expiryTick_ = GetTickCount64() + (ULONGLONG)ttlSeconds_ * 1000;
     loginUntil_ = expiryTick_;
+    failed_ = false;
     LeaveCriticalSection(&cs_);
 
     Log(LogLevel::Info, "pipe: 已驻留密码 (cmd=%s, user=%s, ttl=%ds)",
@@ -117,10 +118,14 @@ const char* PasswordHolder::LoginState() {
     WTSFreeMemory(sessions);
     EnterCriticalSection(&cs_);
     if (loggedIn && observedSequence == sequence_) loginUntil_ = 0;
+    bool failed = failed_;
+    bool queued = !blob_.empty();
     bool pending = GetTickCount64() < loginUntil_;
     LeaveCriticalSection(&cs_);
     if (loggedIn) return "logged_in";
     if (queryFailed) return "unknown";
+    if (failed) return "login_failed";
+    if (pending && queued) return "awaiting_provider";
     return pending ? "logging_in" : "logged_out";
 }
 
@@ -149,6 +154,7 @@ void PasswordHolder::LoginFailed(uint32_t sequence) {
     if (sequence == sequence_) {
         ClearBlob();
         loginUntil_ = 0;
+        failed_ = true;
     }
     LeaveCriticalSection(&cs_);
 }

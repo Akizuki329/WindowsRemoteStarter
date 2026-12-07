@@ -143,3 +143,13 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 首次登记通过受信任的 HTTPS 固定 NAS 控制公钥。NAS 在主机状态文件中保存 MAC 和主机公钥指纹。重装导致主机私钥丢失时，在管理页删除旧主机，再启动新服务登记。删除同时清除暂存密码。首次登记采用先到先绑定。
 
 从没有公钥绑定的旧版本升级时，已有报备记录需先在管理页删除，再用新版登记。NAS 控制私钥轮换时，先在可信渠道核实新身份，再在 Windows 本机停止服务并移除旧的 `nas-control.sha256`，然后启动服务重新配对。
+
+## 内网连接和 Hook
+
+使用 Let's Encrypt 时，在管理工具的「服务器地址」填写含证书域名的 HTTPS 地址，在「服务器内网 IP」填写 Windows 可直连的地址。管理端口使用证书域名进行 TLS 校验，主机端口使用内网 IP 校验 WRS 私有证书。部署时将 NAS 的 `WRS_NAS_IP` 配成这个地址。保存网络配置后重启 Windows 服务。
+
+在「Hook 路径」填写本地 PowerShell 脚本的绝对路径，点击「注册」即可生效。「查看已注册」可修改或删除选中的脚本。脚本文件名须唯一。请将脚本及其依赖放在只有管理员和 SYSTEM 可写的目录。NAS 主机卡片的「Hook 脚本」按钮读取列表并可启动选中的脚本。脚本以 Windows 服务账户（默认 LocalSystem）非交互运行，工作目录是脚本所在目录，并遵循系统的 PowerShell 执行策略。界面显示「已启动」表示进程已创建。
+
+NAS 管理 API 使用现有管理认证。`GET /api/v1/hosts/{mac}/hooks` 返回 `hooks` 文件名数组，`POST /api/v1/hosts/{mac}/hooks/run` 接受 `{"name":"backup.ps1"}`。Windows 端通过现有 mTLS 监听器接受 `POST /api/v1/hooks` 和 `POST /api/v1/hooks/run`。
+
+列表同时返回 `hook_status`，以文件名为键。例如 `{"hooks":["backup.ps1"],"hook_status":{"backup.ps1":{"state":"failed","exit_code":2}},"ok":true}`。状态为 `idle`（本次服务启动后未执行）、`running`、`completed`（退出码 0）或 `failed`（启动失败或进程异常退出、退出码非零）。进程结束且退出码可读时返回 `exit_code`。同一脚本运行期间再次启动会返回冲突。执行状态保存在服务进程内，服务重启后重新计数。

@@ -10,6 +10,8 @@
 
 #include <string>
 #include <cstdlib>
+#include <filesystem>
+#include <ws2tcpip.h>
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -102,6 +104,13 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
         }
         cfg.adapter_mac = mac;
     }
+    cfg.nas_lan_ip = wrs::Trim(wrs::WideToUtf8(DlgText(hwnd, IDC_LAN_IP)));
+    IN6_ADDR address{};
+    if (!cfg.nas_lan_ip.empty() && InetPtonA(AF_INET, cfg.nas_lan_ip.c_str(), &address) != 1 &&
+        InetPtonA(AF_INET6, cfg.nas_lan_ip.c_str(), &address) != 1) {
+        AppendLog(hwnd, L"请输入有效的 NAS 内网 IP。");
+        return false;
+    }
     cfg.nas_url = wrs::WideToUtf8(DlgText(hwnd, IDC_NAS_URL));
     int hostPort = _wtoi(DlgText(hwnd, IDC_NAS_HOST_PORT).c_str());
     if (hostPort > 0) cfg.nas_host_port = hostPort;
@@ -114,12 +123,109 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
     return false;
 }
 
+constexpr wchar_t kUrlTip[] = L"如果服务器使用 Let's Encrypt（LE）证书，请在此填写包含证书域名的 HTTPS 地址。";
+constexpr wchar_t kLanTip[] = L"如果服务器地址在内网可直接访问，此处无需填写。";
+
+void AddTips(HWND hwnd) {
+    HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
+                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                               hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!tip) return;
+    SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 320);
+    for (int id : {IDC_URL_TIP, IDC_LAN_TIP}) {
+        TOOLINFOW tool{sizeof(tool)};
+        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        tool.hwnd = hwnd;
+        tool.uId = reinterpret_cast<UINT_PTR>(GetDlgItem(hwnd, id));
+        tool.lpszText = const_cast<wchar_t*>(id == IDC_URL_TIP ? kUrlTip : kLanTip);
+        SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+}
+
+// The append position denotes registration; other positions replace one entry.
+bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
+    auto value = DlgText(hwnd, IDC_HOOKS);
+    std::filesystem::path path(value);
+    DWORD attrs = GetFileAttributesW(value.c_str());
+    if (!path.is_absolute() || value.size() < 3 || value[1] != L':' ||
+        _wcsicmp(path.extension().c_str(), L".ps1") || attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        MessageBoxW(hwnd, L"请填写本地 .ps1 脚本的绝对路径。", L"Hook 路径", MB_ICONINFORMATION);
+        return false;
+    }
+    for (size_t i = 0; i < cfg.hooks.size(); ++i) {
+        std::filesystem::path registered(wrs::Utf8ToWide(cfg.hooks[i]));
+        if (i != index && !_wcsicmp(registered.filename().c_str(), path.filename().c_str())) {
+            MessageBoxW(hwnd, L"已有同名脚本。请修改已注册项或更换脚本名称。", L"Hook 路径", MB_ICONINFORMATION);
+            return false;
+        }
+    }
+    if (index == cfg.hooks.size()) cfg.hooks.push_back(wrs::WideToUtf8(value));
+    else cfg.hooks[index] = wrs::WideToUtf8(value);
+    if (cfg.Save()) return true;
+    MessageBoxW(hwnd, L"保存失败，请检查配置文件的写入权限。", L"Hook 路径", MB_ICONERROR);
+    return false;
+}
+
+void SelectHook(HWND hwnd, wrs::Config& cfg, int index) {
+    bool selected = index >= 0 && static_cast<size_t>(index) < cfg.hooks.size();
+    SetDlgItemTextW(hwnd, IDC_HOOKS, selected ? wrs::Utf8ToWide(cfg.hooks[index]).c_str() : L"");
+    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE})
+        EnableWindow(GetDlgItem(hwnd, id), selected);
+}
+
+INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto cfg = reinterpret_cast<wrs::Config*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+    if (msg == WM_INITDIALOG) {
+        cfg = reinterpret_cast<wrs::Config*>(lp);
+        SetWindowLongPtrW(hwnd, DWLP_USER, lp);
+        for (const auto& path : cfg->hooks)
+            SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_ADDSTRING, 0,
+                                reinterpret_cast<LPARAM>(wrs::Utf8ToWide(path).c_str()));
+        SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_SETCURSEL, 0, 0);
+        SelectHook(hwnd, *cfg, 0);
+        return TRUE;
+    }
+    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        EndDialog(hwnd, 0);
+        return TRUE;
+    }
+    if (msg != WM_COMMAND || !cfg) return FALSE;
+    int index = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_GETCURSEL, 0, 0));
+    if (index < 0 || static_cast<size_t>(index) >= cfg->hooks.size()) return FALSE;
+    if (LOWORD(wp) == IDC_HOOK_LIST && HIWORD(wp) == LBN_SELCHANGE) {
+        SelectHook(hwnd, *cfg, index);
+        return TRUE;
+    }
+    auto updated = *cfg;
+    if (LOWORD(wp) == IDC_HOOK_UPDATE) {
+        if (!SaveHook(hwnd, updated, index)) return TRUE;
+    } else if (LOWORD(wp) == IDC_HOOK_REMOVE) {
+        updated.hooks.erase(updated.hooks.begin() + index);
+        if (!updated.Save()) {
+            MessageBoxW(hwnd, L"删除失败，请检查配置文件的写入权限。", L"已注册 Hook", MB_ICONERROR);
+            return TRUE;
+        }
+    } else return FALSE;
+    *cfg = std::move(updated);
+    SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_DELETESTRING, index, 0);
+    if (LOWORD(wp) == IDC_HOOK_UPDATE)
+        SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_INSERTSTRING, index,
+                            reinterpret_cast<LPARAM>(wrs::Utf8ToWide(cfg->hooks[index]).c_str()));
+    if (index >= static_cast<int>(cfg->hooks.size())) --index;
+    SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_SETCURSEL, index, 0);
+    SelectHook(hwnd, *cfg, index);
+    return TRUE;
+}
+
 INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_INITDIALOG: {
         wrs::SetLogFile(wrs::GetManagerLogPath());
         wrs::Config cfg;
         cfg.Load();
+        AddTips(hwnd);
+        SetDlgItemTextW(hwnd, IDC_LAN_IP, wrs::Utf8ToWide(cfg.nas_lan_ip).c_str());
         LoadAdapters(hwnd, cfg.adapter_mac);
         SetDlgItemTextW(hwnd, IDC_NAS_URL, wrs::Utf8ToWide(cfg.nas_url).c_str());
         SetDlgItemTextW(hwnd, IDC_NAS_HOST_PORT, std::to_wstring(cfg.nas_host_port).c_str());
@@ -139,6 +245,20 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         wrs::Config cfg;
         cfg.Load();
         switch (id) {
+        case IDC_URL_TIP:
+        case IDC_LAN_TIP:
+            MessageBoxW(hwnd, id == IDC_URL_TIP ? kUrlTip : kLanTip, L"连接设置", MB_ICONINFORMATION);
+            break;
+        case IDC_HOOK_REGISTER:
+            if (SaveHook(hwnd, cfg, cfg.hooks.size())) {
+                SetDlgItemTextW(hwnd, IDC_HOOKS, L"");
+                AppendLog(hwnd, L"已注册 Hook：" + wrs::Utf8ToWide(cfg.hooks.back()));
+            }
+            break;
+        case IDC_HOOK_VIEW:
+            DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_HOOK_MANAGER),
+                            hwnd, HookManagerProc, reinterpret_cast<LPARAM>(&cfg));
+            break;
         case IDC_MAC:
             if (HIWORD(wParam) == CBN_DROPDOWN) {
                 auto selected = SendDlgItemMessageW(hwnd, IDC_MAC, CB_GETCURSEL, 0, 0);

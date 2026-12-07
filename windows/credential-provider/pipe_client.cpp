@@ -50,8 +50,8 @@ void CredentialState::Set(const std::wstring& user, const std::wstring& pass, ui
     password = pass;
     sequence = seq;
     hasPassword = true;
-    LeaveCriticalSection(&cs);
     if (readyEvent) SetEvent(readyEvent);
+    LeaveCriticalSection(&cs);
 }
 
 bool CredentialState::Get(std::wstring& user, std::wstring& pass, uint32_t& seq) const {
@@ -64,26 +64,15 @@ bool CredentialState::Get(std::wstring& user, std::wstring& pass, uint32_t& seq)
     return ok;
 }
 
-void CredentialState::Clear() {
+void CredentialState::Clear(uint32_t seq) {
     EnterCriticalSection(&cs);
+    if (sequence != seq) { LeaveCriticalSection(&cs); return; }
+    SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
     username.clear();
     password.clear();
     hasPassword = false;
-    LeaveCriticalSection(&cs);
     if (readyEvent) ResetEvent(readyEvent);
-}
-
-void CredentialState::RecordFailure() {
-    EnterCriticalSection(&cs);
-    ++failures;
     LeaveCriticalSection(&cs);
-}
-
-int CredentialState::FailureCount() const {
-    EnterCriticalSection(&cs);
-    int n = failures;
-    LeaveCriticalSection(&cs);
-    return n;
 }
 
 CredentialState& State() { return g_state; }

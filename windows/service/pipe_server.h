@@ -30,6 +30,7 @@ private:
     uint32_t sequence_ = static_cast<uint32_t>(GetTickCount64());
     ULONGLONG expiryTick_ = 0;
     ULONGLONG loginUntil_ = 0;
+    bool failed_ = false;
     int ttlSeconds_;
 };
 

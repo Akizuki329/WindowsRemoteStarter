@@ -247,6 +247,7 @@ function renderHosts(hosts) {
       <div class="host-meta"></div>
       <div class="host-actions">
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
+        <button class="btn" data-hooks="${escapeHtml(h.mac)}">Hook 脚本</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
         <button class="btn" data-stop="${escapeHtml(h.mac)}" title="让主机上的 WRS 服务整体退出（正常停止，不会自动重启）">⏹ 急停</button>
         <button class="btn" data-refresh="${escapeHtml(h.mac)}" title="主动探测这台主机（有回应=在线）">🔄 刷新</button>
@@ -283,6 +284,36 @@ function renderHosts(hosts) {
 function bindEvents() {
   hostsEl.querySelectorAll('[data-wake]').forEach(btn => {
     btn.onclick = () => wakeHost(btn.getAttribute('data-wake'), btn);
+  });
+  hostsEl.querySelectorAll('[data-hooks]').forEach(btn => {
+    btn.onclick = async () => {
+      const url = `/api/v1/hosts/${encodeURIComponent(btn.dataset.hooks)}/hooks`;
+      try {
+        const { hooks, hook_status = {} } = await api(url);
+        if (!hooks.length) return showToast('此主机尚未配置 Hook 脚本');
+        const states = { idle: '未执行', running: '执行中', completed: '已完成', failed: '执行失败' };
+        const choices = hooks.map((name, index) => {
+          const status = hook_status[name];
+          const label = states[status?.state] || '状态未知';
+          const code = status?.exit_code == null ? '' : '（退出码 ' + status.exit_code + '）';
+          return '<label class="radio-row"><input type="radio" name="hook-choice" value="' +
+            index + '"' + (index === 0 ? ' checked' : '') + '> ' + escapeHtml(name) +
+            ' · ' + label + code + '</label>';
+        });
+        showModal({
+          title: 'Windows Hook',
+          bodyHTML: choices.join(''),
+          confirmText: '执行',
+          onConfirm: async () => {
+            const name = hooks[modalBody.querySelector('input[name="hook-choice"]:checked').value];
+            try {
+              await api(url + '/run', {method: 'POST', body: JSON.stringify({name})});
+              showToast(name + ' 已启动', 'ok');
+            } catch (e) { showToast(e.message, 'err'); }
+          },
+        });
+      } catch (e) { showToast(e.message, 'err'); }
+    };
   });
   hostsEl.querySelectorAll('[data-shutdown]').forEach(btn => {
     btn.onclick = () => shutdownHost(btn.getAttribute('data-shutdown'), btn);
@@ -478,7 +509,7 @@ async function stopHost(mac, btn) {
 }
 
 function loginStateText(state) {
-  return { logged_out: '未登录', logging_in: '登录中', logged_in: '已登录' }[state] || '登录状态未知';
+  return { logged_out: '未登录', awaiting_provider: '等待 Windows 读取凭据', login_failed: '上次登录失败', logging_in: '已读取凭据，等待登录结果', logged_in: '已登录' }[state] || '登录状态未知';
 }
 
 // 单机主动探测：只 ping 这一台主机（记忆 IP 优先，失败回退全量探测由 NAS 侧处理）

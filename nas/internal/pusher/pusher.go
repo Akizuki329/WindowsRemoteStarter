@@ -175,6 +175,42 @@ func (c *Client) Ping(addr string) error {
 	return err
 }
 
+type HookStatus struct {
+	State    string  `json:"state"`
+	ExitCode *uint32 `json:"exit_code,omitempty"`
+}
+
+type HookResult struct {
+	OK     bool                  `json:"ok"`
+	Hooks  []string              `json:"hooks"`
+	Status map[string]HookStatus `json:"hook_status,omitempty"`
+}
+
+// Hooks lists the local allowlist or starts one named script.
+func (c *Client) Hooks(addr, name string) (*HookResult, error) {
+	path := "/api/v1/hooks"
+	if name != "" {
+		path += "/run"
+	}
+	body, err := json.Marshal(map[string]string{"name": name})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.post(addr, path, body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var result HookResult
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return nil, err
+	}
+	if !result.OK {
+		return nil, fmt.Errorf("Windows 未接受 Hook 请求")
+	}
+	return &result, nil
+}
+
 // Probe also returns the Windows session state reported by newer hosts.
 func (c *Client) Probe(addr string) (string, error) {
 	resp, err := c.post(addr, "/api/v1/ping", []byte(`{"ts":0}`))
@@ -187,7 +223,7 @@ func (c *Client) Probe(addr string) (string, error) {
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&result) == nil {
 		switch result.LoginState {
-		case "logged_out", "logging_in", "logged_in":
+		case "logged_out", "logging_in", "logged_in", "awaiting_provider", "login_failed":
 			return result.LoginState, nil
 		}
 	}
