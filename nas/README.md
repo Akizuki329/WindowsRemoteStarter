@@ -82,7 +82,7 @@ go run ./cmd/server -config config.yaml
 
 ## Docker 部署
 
-将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。Compose 使用内联 Dockerfile 在构建容器中安装 Git 并克隆配置分支，宿主机无需安装 Git。
+将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。Compose 使用内联 Dockerfile，让构建容器用基础镜像自带的 Git 克隆配置分支。宿主机无需安装 Git。
 
 ```bash
 cp .env.example .env                  # 填写 WRS_ADMIN_PASSWORD 与 WRS_NAS_IP

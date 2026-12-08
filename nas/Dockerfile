@@ -1,6 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27-alpine AS toolchain
-RUN apk add --no-cache ca-certificates curl git
+FROM golang:1.27-bookworm AS toolchain
 COPY --chmod=0755 nas/docker/build.sh nas/docker/entrypoint.sh /usr/local/bin/
 RUN sed -i 's/\r$//' /usr/local/bin/build.sh /usr/local/bin/entrypoint.sh
 

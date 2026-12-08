@@ -14,7 +14,7 @@
 services:
   wrs-nas:
     build:
-      # 本地上下文无需包含源码。构建容器安装 Git 后再克隆仓库。
+      # 本地上下文无需包含源码。构建容器使用镜像自带的 Git 克隆仓库。
       context: .
       no_cache: true
       args:
@@ -23,8 +23,7 @@ services:
         WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
         WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
       dockerfile_inline: |
-        FROM golang:1.27-alpine AS toolchain
-        RUN apk add --no-cache ca-certificates curl git
+        FROM golang:1.27-bookworm AS toolchain
 
         FROM toolchain AS build
         ARG GOPROXY

@@ -26,7 +26,7 @@
 
 ### 1. 部署 NAS（Docker，宿主机无需安装 Go/OpenSSL）
 
-在 NAS 的部署目录保存 GitHub 上同一版本的 `docker-compose.yml` 和 `.env.example`，填写管理员密码与 NAS 局域网 IP 后启动。Compose 中的内联 Dockerfile 会在构建容器里安装 Git，再克隆配置分支并构建镜像。宿主机无需安装 Git。服务首次启动时会自动生成私有 CA 与 NAS 服务器证书。
+在 NAS 的部署目录保存 GitHub 上同一版本的 `docker-compose.yml` 和 `.env.example`，填写管理员密码与 NAS 局域网 IP 后启动。Compose 中的内联 Dockerfile 使用基础镜像自带的 Git 克隆配置分支并构建镜像。宿主机无需安装 Git。服务首次启动时会自动生成私有 CA 与 NAS 服务器证书。
 
 ```bash
 cp .env.example .env          # 编辑 WRS_ADMIN_PASSWORD 和 WRS_NAS_IP
