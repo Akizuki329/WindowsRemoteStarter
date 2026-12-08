@@ -32,6 +32,9 @@ shutdown() {
 build_candidate() (
     export HOME="$stage" GOPATH="$state/go" GOCACHE="$state/go-cache"
     export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+    if [ -n "${WRS_UPDATE_PROXY:-}" ]; then
+        export HTTPS_PROXY="$WRS_UPDATE_PROXY" https_proxy="$WRS_UPDATE_PROXY"
+    fi
     timeout -k 10 180 git clone --depth=1 --single-branch \
         --branch "$WRS_SOURCE_REF" -- "$WRS_SOURCE_REPO" "$stage/source" || return 1
     commit=$(git -C "$stage/source" rev-parse HEAD) || return 1

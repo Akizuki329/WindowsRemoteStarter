@@ -42,6 +42,7 @@ docker compose up -d --build
 | `WRS_ADMIN_USER` / `WRS_ADMIN_PASSWORD` | 前端登录账号；明文密码在容器启动时用 bcrypt 哈希，不落盘 |
 | `WRS_ADMIN_PASSWORD_HASH` | 可选，直接提供 bcrypt 哈希（与明文密码二选一） |
 | `WRS_SOURCE_REPO` / `WRS_SOURCE_REF` | 初次部署和网页更新的源码来源，默认 `https://github.com/Akizuki329/WindowsRemoteStarter.git` 的 `main` 分支。使用 NAS 可访问的可信 HTTPS Git 仓库 |
+| `WRS_UPDATE_PROXY` | 可选，首次构建和网页更新使用的 HTTPS 请求代理，例如 `http://192.168.1.10:7890`。网页更新期间只传给拉取和构建进程 |
 | `WRS_GOPROXY` | 首次构建和网页更新使用的 Go 模块代理，默认 `https://goproxy.cn,direct`，可改为 `https://proxy.golang.org,direct` |
 | `WRS_NAS_IP` / `WRS_NAS_HOST` | NAS 的局域网 IP / 域名，写入证书 SAN（浏览器与 Windows 主机都用它访问） |
 | `WRS_CERT_DIR` | 证书目录（默认 `/certs`，对应 `./certs` 挂载） |
@@ -126,6 +127,8 @@ sudo systemctl daemon-reload && sudo systemctl restart docker
 **② 构建容器内 `go mod download` 超时**
 
 首次构建镜像时，构建容器需要访问 GitHub。网页更新时，运行中的 NAS 容器需要访问 GitHub。两次构建的 Go 模块代理均由 `.env` 的 `WRS_GOPROXY` 指定，默认走 goproxy.cn。
+
+如果 `git clone` 连不上 GitHub，在 `.env` 设置 `WRS_UPDATE_PROXY=http://192.168.1.10:7890`，把 IP 和端口改为构建容器能访问的代理地址，再运行 `docker compose up -d --build`。如果代理在 NAS 或另一台局域网设备上，使用该设备的局域网 IP，并确认代理监听允许局域网连接。
 
 **③ 容器报 `permission denied` 读不了 `certs/` 里的证书**
 

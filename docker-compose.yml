@@ -18,6 +18,7 @@ services:
       context: .
       no_cache: true
       args:
+        HTTPS_PROXY: "${WRS_UPDATE_PROXY:-${HTTPS_PROXY:-}}"
         GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
         WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
         WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
@@ -52,6 +53,7 @@ services:
     environment:
       WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
       WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
+      WRS_UPDATE_PROXY: "${WRS_UPDATE_PROXY:-}"
       GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
       # ---------- 管理员账号 ----------
       # 明文密码在容器启动时用 bcrypt 哈希，不会写入磁盘。
