@@ -514,12 +514,25 @@ loginForm.onsubmit = async ev => {
   setAuth(user, pass);
   try {
     await api('/api/v1/hosts');
-    showMain(user);
   } catch (e) {
     clearAuth();
     loginError.textContent = '登录失败：' + e.message;
     loginError.hidden = false;
+    return;
   }
+
+  if (window.PasswordCredential && navigator.credentials?.store) {
+    try {
+      const credential = new PasswordCredential({ id: user, password: pass });
+      const saving = navigator.credentials.store(credential);
+      showMain(user);
+      // 用户关闭保存提示也不影响已建立的会话。
+      saving.catch(() => {});
+      return;
+    } catch (_) { /* 使用浏览器的表单提交识别 */ }
+  }
+  // 切换文档，让依赖页面跳转的密码管理器识别成功登录。
+  window.location.reload();
 };
 
 logoutBtn.onclick = () => {

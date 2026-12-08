@@ -19,12 +19,12 @@
   <main>
     <section id="loginCard" class="card login-card" hidden>
       <h2>登录 NAS 服务</h2>
-      <form id="loginForm">
+      <form id="loginForm" method="post" autocomplete="on">
         <label>用户名
-          <input id="loginUser" required autocomplete="username">
+          <input id="loginUser" name="username" required autocomplete="username">
         </label>
         <label>密码
-          <input id="loginPass" type="password" required autocomplete="current-password">
+          <input id="loginPass" name="password" type="password" required autocomplete="current-password">
         </label>
         <button class="btn btn-primary" type="submit">登录</button>
       </form>
