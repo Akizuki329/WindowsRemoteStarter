@@ -282,4 +282,14 @@ std::string ServiceState() {
     return state;
 }
 
+bool WaitForServiceStopped(int timeoutMs) {
+    const DWORD deadline = GetTickCount() + static_cast<DWORD>(timeoutMs);
+    for (;;) {
+        std::string state = ServiceState();
+        if (state == "stopped" || state == "not_installed") return true;
+        if (static_cast<LONG>(GetTickCount() - deadline) >= 0) return false;
+        Sleep(250);
+    }
+}
+
 } // namespace wrs::manager

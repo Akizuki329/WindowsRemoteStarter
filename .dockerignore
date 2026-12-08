@@ -1,0 +1,17 @@
+# NAS 镜像构建上下文。docker-compose.yml 以仓库根目录为上下文，目的只有两个：
+#   1. 读取 __version__（发布版本）
+#   2. 读取 .git/HEAD 与 refs（构建时的提交短哈希，未通过 WRS_COMMIT 传入时的兜底）
+# 其余内容（证书、运行数据、Windows 源码、本地配置）一律不进入构建上下文。
+*
+!nas
+!__version__
+!.git
+.git/*
+!.git/HEAD
+!.git/packed-refs
+!.git/refs
+nas/config.yaml
+nas/simhost-certs
+nas/enroll-demo-certs
+nas/simhost
+nas/enroll-demo

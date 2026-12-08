@@ -17,7 +17,7 @@
 | 前端管理接口 | HTTP Basic Auth：`Authorization: Basic base64(user:password)`，凭据以 bcrypt 哈希存于 NAS 配置（`config.yaml` 的 `auth.users`，或由 `WRS_ADMIN_PASSWORD` 在启动时生成） |
 | 主机侧接口（报备/心跳） | **mTLS 客户端证书**：证书须由 NAS 私有 CA 签发，证书 CN = 主机 MAC，即主机身份 |
 | 证书申请接口（enroll） | 经验证的 HTTPS |
-| 健康检查 | 无认证 |
+| 健康检查 / 版本查询 | 无认证 |
 
 - 管理接口认证失败：`401` + `WWW-Authenticate: Basic realm="WRS"`。
 - 主机接口证书缺失/无效：TLS 层或 handler 返回 `403` + 错误码 `2002`。
@@ -191,11 +191,22 @@
 
 - 主机不存在 → `404` + 错误码 `2001`。
 
-## 5. 健康检查
+## 5. 健康检查与版本
 
 ### GET /healthz
 
 无认证。响应 `200`：`{"ok": true}`。
+
+### GET /api/v1/version —— NAS 构建版本
+
+无认证（管理端口）。Windows 管理工具「检查更新」以此为准，网页页头也显示该值。
+
+```json
+{"ok": true, "version": "V1.3-20f3c58", "release": "V1.3", "commit": "20f3c58"}
+```
+
+- `release`：仓库根目录 `__version__` 的内容（`V1.x`）；`commit`：构建时的 git 短哈希（无法取得时为空字符串，此时 `version` 只含 `release`）。
+- 升级判定只比较 `release`：同一发布版本从不同提交构建的 NAS 与 Windows 端视为一致。
 
 ## 6. 错误码总表
 
@@ -287,8 +298,9 @@
 ## 9. curl 示例
 
 ```bash
-# 健康检查
+# 健康检查 / NAS 版本
 curl -k https://nas.local:8443/healthz
+curl -k https://nas.local:8443/api/v1/version
 
 # 登录查看主机列表（-k 用于自签证书；生产环境应信任私有 CA 或换 Let's Encrypt 证书）
 curl -k -u admin:密码 https://nas.local:8443/api/v1/hosts

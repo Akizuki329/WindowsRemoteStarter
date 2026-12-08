@@ -14,10 +14,16 @@
 services:
   wrs-nas:
     build:
-      context: ./nas
+      # 上下文为仓库根目录：镜像需要读取 __version__ 与 .git 提交哈希写入版本号
+      # （根目录 .dockerignore 只放行 nas/、__version__ 和 .git 的 HEAD/refs）。
+      context: .
+      dockerfile: nas/Dockerfile
       args:
         # 构建镜像时拉取 Go 依赖的模块代理（见 .env 的 WRS_GOPROXY；默认国内源）
         GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
+        # 提交短哈希（可选）：WRS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
+        # 不传时 Dockerfile 自行从 .git/HEAD 解析；git worktree 等解析不到的情况版本号只含 V1.x。
+        WRS_COMMIT: "${WRS_COMMIT:-}"
     image: wrs-nas:1.0
     container_name: wrs-nas
     restart: unless-stopped

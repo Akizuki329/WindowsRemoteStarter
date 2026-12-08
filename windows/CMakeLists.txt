@@ -11,6 +11,24 @@ endif()
 
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
+# Build version header: release from <repo>/__version__ (V1.x) + git short hash.
+# Generated at configure time (so IDEs see it) and refreshed on every build so the
+# commit hash follows HEAD; the header is only rewritten when its content changes.
+set(WRS_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(WRS_VERSION_DIR ${CMAKE_BINARY_DIR}/generated)
+set(WRS_VERSION_HEADER ${WRS_VERSION_DIR}/wrs_version_gen.h)
+set(WRS_VERSION_CMD ${CMAKE_COMMAND}
+  -DWRS_ROOT=${WRS_REPO_ROOT} -DWRS_OUT=${WRS_VERSION_HEADER}
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
+file(MAKE_DIRECTORY ${WRS_VERSION_DIR})
+execute_process(COMMAND ${WRS_VERSION_CMD})
+add_custom_target(wrs_version
+  COMMAND ${WRS_VERSION_CMD}
+  BYPRODUCTS ${WRS_VERSION_HEADER}
+  COMMENT "Refreshing wrs_version_gen.h"
+  VERBATIM
+)
+
 add_library(wrs_common STATIC
   common/wrs_util.cpp
   common/wrs_json.cpp
@@ -18,11 +36,14 @@ add_library(wrs_common STATIC
   common/wrs_config.cpp
   common/wrs_crypto.cpp
   common/wrs_http.cpp
+  common/wrs_version.cpp
 )
+add_dependencies(wrs_common wrs_version)
 target_include_directories(wrs_common PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/common
   ${CMAKE_CURRENT_SOURCE_DIR}/shared
+  ${WRS_VERSION_DIR}
 )
 
 # OpenSSL (libcrypto + libssl) for CSR/certificate generation and the mTLS listener.
@@ -50,9 +71,10 @@ target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32 wbemuuid)
 add_executable(WRSHostManager WIN32
   gui/main.cpp
   gui/manager.cpp
+  gui/updater.cpp
   gui/resources.rc
 )
-target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32)
+target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32 shell32)
 
 add_executable(enroll_demo tools/enroll_demo.cpp)
 target_link_libraries(enroll_demo PRIVATE wrs_common)

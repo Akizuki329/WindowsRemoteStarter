@@ -9,6 +9,18 @@ const hostsEl = document.getElementById('hosts');
 const connState = document.getElementById('connState');
 const userInfo = document.getElementById('userInfo');
 const logoutBtn = document.getElementById('logoutBtn');
+const nasVersion = document.getElementById('nasVersion');
+
+// NAS 版本（免认证）：显示在页头，Windows 管理工具「检查更新」以此为准。
+async function loadVersion() {
+  try {
+    const resp = await fetch('/api/v1/version', { cache: 'no-store' });
+    const data = await resp.json();
+    if (data && data.version) nasVersion.textContent = data.version;
+  } catch (_) {
+    nasVersion.textContent = '';
+  }
+}
 function showLogin() {
   loginCard.hidden = false;
   mainSection.hidden = true;
@@ -517,6 +529,7 @@ logoutBtn.onclick = () => {
 
 // ==================== 启动 ====================
 (async function boot() {
+  loadVersion();
   const auth = getAuth();
   if (!auth) { showLogin(); return; }
   try {

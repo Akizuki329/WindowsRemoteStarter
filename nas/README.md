@@ -18,13 +18,14 @@ nas/
 │   ├── pusher/          # 反向密码下发（mTLS HTTPS 客户端）
 │   ├── passwordq/       # 离线密码暂存（TTL 销毁，内存清零）
 │   ├── secure/          # 敏感内存清零工具
+│   ├── version/         # 构建版本（ldflags 注入；GET /api/v1/version）
 │   └── testutil/        # 测试用临时 CA/证书工具
 ├── web/                 # 前端静态页（go:embed 打包进二进制）
 ├── scripts/
 │   ├── gen-certs.sh     # 私有 CA + NAS 服务器证书生成（多 IP SAN，可选）
 │   ├── hashpw.go        # Basic Auth bcrypt 哈希生成（可选，Docker 部署不再需要）
 │   └── simhost/         # 联调模拟器（完整模拟主机侧行为）
-├── Dockerfile           # 多阶段构建（golang:alpine → scratch）
+├── Dockerfile           # 多阶段构建（golang:alpine → scratch）；上下文为仓库根目录，写入 __version__ + git 哈希
 └── config.example.yaml  # 配置示例（不含主机信息）
 ```
 

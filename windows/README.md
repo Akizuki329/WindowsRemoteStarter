@@ -6,7 +6,7 @@
 
 | 组件 | 文件 | 说明 |
 |---|---|---|
-| GUI 管理工具 | `WRSHostManager.exe` | 一键注册/卸载/启动/停止 Windows 服务；物理网卡选择；状态与日志展示 |
+| GUI 管理工具 | `WRSHostManager.exe` | 一键注册/卸载/启动/停止 Windows 服务；物理网卡选择；状态与日志展示；检查更新（与 NAS 版本比对，从 GitHub Release 下载新包） |
 | Windows 服务 | `WRSHostService.exe` | Session 0 / LocalSystem 开机自启；证书申请→报备→心跳状态机；mTLS 反向监听；密码 DPAPI 驻留 + 命名管道 |
 | 凭据提供程序 | `WRSProvider.dll` | Winlogon 登录界面自动提交凭据（免密登录），从命名管道读取服务驻留的密码 |
 
@@ -27,7 +27,10 @@ windows/
 │   ├── wrs_json.h/.cpp      # 极简 JSON 解析与序列化（零依赖）
 │   ├── wrs_config.h/.cpp    # %ProgramData%\WRS\config.json 读写
 │   ├── wrs_crypto.h/.cpp    # OpenSSL：ECDSA 密钥 + CSR、链校验、PFX 导入证书库
-│   └── wrs_http.h/.cpp      # WinHTTP HTTPS 客户端（普通 + mTLS 客户端证书）
+│   ├── wrs_http.h/.cpp      # WinHTTP HTTPS 客户端（NAS 普通/mTLS 请求 + GitHub 公网下载）
+│   └── wrs_version.h/.cpp   # 构建版本（<repo>/__version__ + git 短哈希，见 cmake/version.cmake）
+├── cmake/
+│   └── version.cmake        # 生成 wrs_version_gen.h（每次构建刷新）
 ├── shared/
 │   └── wrs_frame.h          # 命名管道帧协议（服务与 CP 共用）
 ├── service/
@@ -45,6 +48,7 @@ windows/
 └── gui/
     ├── main.cpp             # Win32 对话框与交互/线程
     ├── manager.h/.cpp       # Windows 服务管理
+    ├── updater.h/.cpp       # 自动更新：NAS 版本比对、GitHub Release 下载、--update 替换进程
     ├── resource.h
     └── resources.rc
 ```
@@ -131,6 +135,10 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 ```
 
 日志：`%ProgramData%\WRS\wrs-service.log`（服务）、`wrs-manager.log`（GUI）。
+
+## 版本与自动更新
+
+版本号 = 仓库根目录 `__version__`（`V1.x`）+ 构建时 git 短哈希，如 `V1.4-20f3c58`，显示在 GUI 标题栏与服务日志中。GUI 启动时自动提权（UAC），并在后台请求 NAS 的 `GET /api/v1/version`，只比较 `V1.x` 部分；不一致时标题栏提示「发现新版本」。点「立即更新」后：下载 GitHub 最新 Release 的 zip（公网请求走系统代理，与 NAS 通信逻辑分离）→ 记录并卸载服务 → 以管理员权限运行自身副本（`--update`）替换文件 → 以 `--restore` 重新拉起 GUI 并恢复服务状态。流程细节与发布约定见 `docs/windows-build-deploy.md` §3.1/§3.2。
 
 ## 说明与注意事项
 

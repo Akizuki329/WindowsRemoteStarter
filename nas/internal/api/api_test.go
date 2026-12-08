@@ -24,6 +24,7 @@ import (
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
 	"wrs-nas/internal/testutil"
+	"wrs-nas/internal/version"
 )
 
 const testMAC = "aa:bb:cc:dd:ee:ff"
@@ -165,6 +166,32 @@ func TestHealthzNoAuth(t *testing.T) {
 	resp, _ := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/healthz", "", "", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz = %d", resp.StatusCode)
+	}
+}
+
+func TestVersionNoAuth(t *testing.T) {
+	oldRelease, oldCommit := version.Release, version.Commit
+	version.Release, version.Commit = "V1.3", "20f3c58"
+	defer func() { version.Release, version.Commit = oldRelease, oldCommit }()
+
+	env := newTestEnv(t)
+	defer env.front.Close()
+	defer env.host.Close()
+	resp, raw := doReq(t, env.noCert, http.MethodGet, env.front.URL+"/api/v1/version", "", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("version = %d", resp.StatusCode)
+	}
+	var got struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+		Release string `json:"release"`
+		Commit  string `json:"commit"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || got.Version != "V1.3-20f3c58" || got.Release != "V1.3" || got.Commit != "20f3c58" {
+		t.Fatalf("version body = %s", raw)
 	}
 }
 

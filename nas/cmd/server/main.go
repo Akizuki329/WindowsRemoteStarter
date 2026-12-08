@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -21,13 +22,21 @@ import (
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
+	"wrs-nas/internal/version"
 	"wrs-nas/web"
 )
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "配置文件路径（文件不存在时从 WRS_* 环境变量构建）")
 	writeCfgPath := flag.String("write-config", "", "把生效配置写入该路径（含 bcrypt 哈希，便于检查/复用；为空则不写）")
+	showVersion := flag.Bool("version", false, "打印构建版本后退出")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(version.String())
+		return
+	}
+	log.Printf("WRS NAS 服务 %s", version.String())
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {

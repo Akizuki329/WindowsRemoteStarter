@@ -14,6 +14,9 @@ bool StopWrsService(std::string& err);
 // "running" | "stopped" | "not_installed" | "unknown"
 std::string ServiceState();
 
+// Poll until the service reports stopped / not installed (true) or timeout (false).
+bool WaitForServiceStopped(int timeoutMs);
+
 // Resolve WRSHostService.exe (same dir as this exe, then Program Files\WRS).
 std::wstring ServiceExePath();
 

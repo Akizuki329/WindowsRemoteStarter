@@ -3,6 +3,7 @@
 #include "pipe_server.h"
 #include "wrs_util.h"
 #include "wrs_protocol.h"
+#include "wrs_version.h"
 
 #include <windows.h>
 
@@ -46,7 +47,7 @@ VOID WINAPI ServiceMain(DWORD, LPWSTR*) {
     ReportStatus(SERVICE_START_PENDING, NO_ERROR, 3000);
 
     wrs::SetLogFile(wrs::GetServiceLogPath());
-    wrs::Log(wrs::LogLevel::Info, "WRSHostService 启动");
+    wrs::Log(wrs::LogLevel::Info, "WRSHostService %s 启动", wrs::version::Full().c_str());
 
     ReportStatus(SERVICE_RUNNING);
     HANDLE trials = CreateThread(nullptr, 0, wrs::HookTrialServer, g_StopEvent, 0, nullptr);
@@ -68,7 +69,7 @@ int wmain(int argc, wchar_t* argv[]) {
     // Optional debug switch: "WRSHostService.exe console" runs in the foreground.
     if (argc > 1 && wcscmp(argv[1], L"console") == 0) {
         wrs::SetLogFile(wrs::GetServiceLogPath());
-        wrs::Log(wrs::LogLevel::Info, "WRSHostService (console) 启动");
+        wrs::Log(wrs::LogLevel::Info, "WRSHostService %s (console) 启动", wrs::version::Full().c_str());
         g_StopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         wrs::RunServiceWorker(g_StopEvent);
         return 0;

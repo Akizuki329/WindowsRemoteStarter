@@ -60,6 +60,8 @@ cmake --build build/out --config Release
 
 产物在 `windows/build/out/Release/`。
 
+构建版本号自动生成：`windows/cmake/version.cmake` 读取仓库根目录 `__version__`（发布版本，如 `V1.3`）并执行 `git rev-parse --short HEAD`，生成 `build/out/generated/wrs_version_gen.h`（每次构建刷新）。GUI 标题栏、GUI 日志和服务日志都会显示完整版本号 `V1.3-20f3c58`。
+
 > 换开发机/换证书：`sign.ps1 -Setup` 会复用或新建证书并重新导出 `.cer`。私钥请自行备份（`certmgr.msc` 导出 `WRS Code Signing` 的 .pfx）。
 
 ---
@@ -78,6 +80,37 @@ wrs-codesign.cer
 ```
 
 > 自签签名只对「安装了 `wrs-codesign.cer` 的机器」受信任。目标机在「注册服务」时会把 `.cer` 自动导入本机信任，所以整包分发即可，无需人工装证书。若未来要公开发布，请改用公共 CA 的代码签名证书。
+
+### 3.1 发布到 GitHub Release（供「检查更新」自动下载）
+
+版本以 NAS 为准，发布顺序如下：
+
+1. 修改仓库根目录 `__version__`（如 `V1.3`），提交。
+2. 用该提交构建 Windows 端（§2.3），把上面 6 个文件打成 zip（建议命名 `WRS-Windows-V1.3.zip`）。
+3. 在 GitHub 仓库 `Akizuki329/WindowsRemoteStarter` 新建 Release：**tag 与 `__version__` 相同**（`V1.3`），zip 作为附件上传。
+4. NAS 侧重新 `docker compose up -d --build`（手动更新）。
+
+「检查更新」只认 `releases/latest`，附件优先选 `.zip`（其次 `.exe/.msi/.7z`；`.sha256/.txt` 等不会被下载），请保证最新 Release 带 Windows 包。
+
+### 3.2 目标机上的自动更新
+
+管理工具启动时会要求管理员权限（UAC 弹窗；拒绝则只能查看，不能管理服务或更新），然后在后台静默核对 NAS 版本：
+
+- 请求 NAS 管理端口 `GET /api/v1/version`，只比较 `V1.x` 部分（提交哈希不参与比较）。
+- 一致：顶部状态行显示「与 NAS 一致」，没有其他动作。
+- 不一致：标题栏追加「发现新版本 V1.x」，顶部状态行提示，右上角按钮变为「立即更新」。
+- 核对失败（NAS 不可达 / 旧版 NAS 没有该接口）：状态行显示原因，不影响其他功能。
+
+点击「立即更新」后全自动完成，期间不需要手动操作：
+
+1. 重新核对 NAS 版本；确认不一致后查询 GitHub 最新 Release，取 zip 附件。若 Release 的 tag 仍与本机相同，提示「对应的 Windows 包尚未发布」并停止。
+2. 确认后下载 zip 到 `%TEMP%\WRSUpdate\`。
+3. 记录当前服务状态（是否已注册、是否在运行），停止并卸载 `WRSHostService`。
+4. 把管理工具自身复制为 `%TEMP%\WRSUpdate\WRSUpdater.exe`，以管理员权限用 `--update` 参数启动它，管理工具退出。
+5. 更新进程等待管理工具退出，用系统自带 `tar.exe`（备选 PowerShell `Expand-Archive`）解压，把包内文件覆盖到管理工具所在目录（正在占用的旧文件会先改名为 `.old`），然后用 `--restore <状态>` 重新启动管理工具。
+6. 新版管理工具按记录的状态自动执行「注册服务」和「启动服务」（注册时会重新复制并注册新的 `WRSProvider.dll`），并清理 `.old` 与临时目录。
+
+替换失败时更新进程会弹窗说明，并仍然重新打开管理工具恢复服务；此时可从 `%TEMP%\WRSUpdate\` 中的 zip 手动解压覆盖。
 
 ---
 
@@ -142,6 +175,9 @@ wrs-codesign.cer
 | 自动登录没反应 | 确认服务在运行 + 密码未过期（120s 内注销）|
 | NAS 报「所有候选地址不可达」 | 主机多网卡时 NAS 会多 IP 尝试；确保至少一个 IP 可达 + 防火墙放行 |
 | 服务 exe 更新后 | 重新「注册服务」或 `sc config` 更新 ImagePath，再启动 |
+| 顶部提示「NAS 不支持版本查询」 | NAS 镜像太旧，没有 `/api/v1/version`；先更新 NAS（根 README「版本与更新」） |
+| 更新时连不上 GitHub | 走的是系统代理设置；无法直连时按提示打开发布页手动下载 zip，停止服务后解压覆盖、重新注册并启动 |
+| 更新后服务没有恢复 | 查看 `%ProgramData%\WRS\wrs-manager.log`；手动点「注册服务」「启动服务」即可 |
 
 ---
 

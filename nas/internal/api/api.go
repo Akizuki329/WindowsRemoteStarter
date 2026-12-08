@@ -26,6 +26,7 @@ import (
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
+	"wrs-nas/internal/version"
 )
 
 // 业务错误码（与设计文档 §9.2 对齐，新增 2006）。
@@ -104,8 +105,10 @@ func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
 func (s *Server) FrontHandler() http.Handler {
 	mux := http.NewServeMux()
 
-	// 免认证：健康检查；主机证书申请（首次申请时主机尚无证书）
+	// 免认证：健康检查、版本查询（Windows 管理工具据此判断是否需要升级）；
+	// 主机证书申请（首次申请时主机尚无证书）
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /api/v1/version", s.handleVersion)
 	mux.HandleFunc("POST /api/v1/hosts/enroll", s.handleEnroll)
 
 	// 前端管理接口：Basic Auth
@@ -266,6 +269,17 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleVersion 返回 NAS 构建版本。版本以 NAS 为准：Windows 管理工具把本机版本与此比较，
+// 发布版本不一致时去 GitHub Release 获取最新安装包。
+func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"version": version.String(),
+		"release": version.Release,
+		"commit":  version.Commit,
+	})
 }
 
 // NoteCmd 记录密码下发结果（供后台补发/过期任务回调）。

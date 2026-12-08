@@ -4,10 +4,12 @@
 #include "wrs_config.h"
 #include "wrs_protocol.h"
 #include "wrs_util.h"
+#include "wrs_version.h"
 
 #include <windows.h>
 #include <winhttp.h>
 #include <wincrypt.h>
+#include <algorithm>
 #include <cstdio>
 #include <cwctype>
 
@@ -62,11 +64,83 @@ bool IsNasServerCertificate(HINTERNET request) {
 
 std::wstring ToWide(const std::string& s) { return Utf8ToWide(s); }
 
-} // namespace
+// Human-readable text for the WinHTTP errors users actually hit.
+std::string WinHttpErrorText(DWORD e) {
+    switch (e) {
+    case ERROR_WINHTTP_NAME_NOT_RESOLVED:   return "域名解析失败";
+    case ERROR_WINHTTP_CANNOT_CONNECT:      return "无法连接服务器";
+    case ERROR_WINHTTP_TIMEOUT:             return "连接超时";
+    case ERROR_WINHTTP_SECURE_FAILURE:      return "TLS 证书校验失败";
+    case ERROR_WINHTTP_CONNECTION_ERROR:    return "连接被重置";
+    default:                                return "错误 " + std::to_string(e);
+    }
+}
 
-Response PostJson(const std::string& baseUrl, const std::string& path,
-                  const std::string& jsonBody,
-                  const std::string& clientCertThumbprint, int timeoutMs) {
+struct InetHandle {
+    HINTERNET h = nullptr;
+    InetHandle() = default;
+    InetHandle(const InetHandle&) = delete;
+    InetHandle& operator=(const InetHandle&) = delete;
+    ~InetHandle() { reset(nullptr); }
+    void reset(HINTERNET v) { if (h) WinHttpCloseHandle(h); h = v; }
+    explicit operator bool() const { return h != nullptr; }
+};
+
+// Opens a GET to a public HTTPS URL and receives the response headers. System proxy
+// (auto-detect), system root store, WinHTTP's default redirect policy (HTTPS->HTTPS
+// only, which GitHub asset downloads rely on).
+bool OpenPublicGet(const std::string& url, int timeoutMs, const wchar_t* extraHeaders,
+                   InetHandle& session, InetHandle& conn, InetHandle& req,
+                   long& status, std::string& err) {
+    std::wstring fullUrl = ToWide(Trim(url));
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {}, urlPath[2048] = {}, extra[2048] = {};
+    uc.lpszHostName = host; uc.dwHostNameLength = _countof(host);
+    uc.lpszUrlPath = urlPath; uc.dwUrlPathLength = _countof(urlPath);
+    uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = _countof(extra);
+    if (!WinHttpCrackUrl(fullUrl.c_str(), (DWORD)fullUrl.size(), 0, &uc)) {
+        err = "URL 解析失败: " + url;
+        return false;
+    }
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS) { err = "下载地址必须使用 HTTPS"; return false; }
+    std::wstring hostW(host, uc.dwHostNameLength);
+    std::wstring pathW = uc.dwUrlPathLength ? std::wstring(urlPath, uc.dwUrlPathLength) : L"/";
+    pathW.append(extra, uc.dwExtraInfoLength);
+
+    std::wstring agent = L"WRS/" + ToWide(version::Full());
+    session.reset(WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) { err = "WinHttpOpen 失败"; return false; }
+    WinHttpSetTimeouts(session.h, 10000, 10000, timeoutMs, timeoutMs);
+
+    conn.reset(WinHttpConnect(session.h, hostW.c_str(), uc.nPort, 0));
+    if (!conn) { err = "WinHttpConnect 失败 (" + WideToUtf8(hostW) + ")"; return false; }
+    req.reset(WinHttpOpenRequest(conn.h, L"GET", pathW.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                 WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+    if (!req) { err = "WinHttpOpenRequest 失败"; return false; }
+
+    // extraHeaders may be null (= WINHTTP_NO_ADDITIONAL_HEADERS).
+    if (!WinHttpSendRequest(req.h, extraHeaders, extraHeaders ? (DWORD)-1L : 0, nullptr, 0, 0, 0)) {
+        err = "连接 " + WideToUtf8(hostW) + " 失败 (" + WinHttpErrorText(GetLastError()) + ")";
+        return false;
+    }
+    if (!WinHttpReceiveResponse(req.h, nullptr)) {
+        err = "读取 " + WideToUtf8(hostW) + " 响应失败 (" + WinHttpErrorText(GetLastError()) + ")";
+        return false;
+    }
+    DWORD code = 0, size = sizeof(code);
+    WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+    status = (long)code;
+    return true;
+}
+
+// NAS request core shared by PostJson (with optional mTLS client certificate) and
+// GetJson. An empty body sends no payload and no Content-Type header.
+Response NasRequest(const wchar_t* method, const std::string& baseUrl, const std::string& path,
+                    const std::string& jsonBody,
+                    const std::string& clientCertThumbprint, int timeoutMs) {
     Response r;
 
     std::wstring fullUrl = ToWide(TrimSlash(baseUrl) + path);
@@ -95,7 +169,7 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
     HINTERNET hConn = WinHttpConnect(hSession, hostW.c_str(), uc.nPort, 0);
     HINTERNET hReq = nullptr;
     if (hConn) {
-        hReq = WinHttpOpenRequest(hConn, L"POST", pathW.c_str(), nullptr,
+        hReq = WinHttpOpenRequest(hConn, method, pathW.c_str(), nullptr,
                                   WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                   WINHTTP_FLAG_SECURE);
     }
@@ -155,10 +229,11 @@ Response PostJson(const std::string& baseUrl, const std::string& path,
                          WINHTTP_NO_CLIENT_CERT_CONTEXT, 0);
     }
 
-    const wchar_t* headers = L"Content-Type: application/json\r\n";
-    BOOL sent = WinHttpSendRequest(hReq, headers, (DWORD)-1L,
-                                   (LPVOID)jsonBody.data(), (DWORD)jsonBody.size(),
-                                   (DWORD)jsonBody.size(), 0);
+    const bool hasBody = !jsonBody.empty();
+    const wchar_t* headers = hasBody ? L"Content-Type: application/json\r\n" : nullptr;
+    BOOL sent = WinHttpSendRequest(hReq, headers, hasBody ? (DWORD)-1L : 0,
+                                   hasBody ? (LPVOID)jsonBody.data() : nullptr,
+                                   (DWORD)jsonBody.size(), (DWORD)jsonBody.size(), 0);
     if (!sent) {
         r.error = "WinHttpSendRequest 失败 (错误 " + std::to_string(GetLastError()) + ")";
         goto cleanup;
@@ -200,6 +275,103 @@ cleanup:
     if (hConn) WinHttpCloseHandle(hConn);
     WinHttpCloseHandle(hSession);
     return r;
+}
+
+} // namespace
+
+Response PostJson(const std::string& baseUrl, const std::string& path,
+                  const std::string& jsonBody,
+                  const std::string& clientCertThumbprint, int timeoutMs) {
+    return NasRequest(L"POST", baseUrl, path, jsonBody, clientCertThumbprint, timeoutMs);
+}
+
+Response GetJson(const std::string& baseUrl, const std::string& path, int timeoutMs) {
+    return NasRequest(L"GET", baseUrl, path, /*jsonBody=*/"", /*clientCert=*/"", timeoutMs);
+}
+
+// ---------------------------------------------------------------------------
+// public internet
+// ---------------------------------------------------------------------------
+Response GetPublic(const std::string& url, int timeoutMs) {
+    Response r;
+    InetHandle session, conn, req;
+    if (!OpenPublicGet(url, timeoutMs, L"Accept: application/json\r\n",
+                       session, conn, req, r.status, r.error))
+        return r;
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(req.h, &avail) && avail > 0) {
+        std::vector<char> buf(avail);
+        DWORD read = 0;
+        if (!WinHttpReadData(req.h, buf.data(), avail, &read) || read == 0) break;
+        r.body.append(buf.data(), read);
+        if (r.body.size() > (8u << 20)) { r.error = "响应过大"; return r; }
+    }
+    r.ok = true;
+    return r;
+}
+
+bool DownloadToFile(const std::string& url, const std::wstring& path, std::string& err,
+                    const std::function<bool(uint64_t, uint64_t)>& onProgress) {
+    InetHandle session, conn, req;
+    long status = 0;
+    if (!OpenPublicGet(url, 60000, nullptr, session, conn, req, status, err)) return false;
+    if (status != 200) { err = "下载返回 HTTP " + std::to_string(status); return false; }
+
+    uint64_t total = 0;
+    {
+        DWORD length = 0, size = sizeof(length);
+        if (WinHttpQueryHeaders(req.h, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX))
+            total = length;
+    }
+
+    std::wstring partial = path + L".part";
+    HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        err = "无法创建文件 " + WideToUtf8(partial) + " (错误 " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+
+    std::vector<char> buf(64 * 1024);
+    uint64_t done = 0;
+    bool ok = true, eof = false;
+    while (ok && !eof) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(req.h, &avail)) {
+            err = "读取下载数据失败 (" + WinHttpErrorText(GetLastError()) + ")";
+            ok = false;
+            break;
+        }
+        if (avail == 0) break;
+        while (avail > 0) {
+            DWORD want = static_cast<DWORD>(std::min<size_t>(avail, buf.size())), read = 0;
+            if (!WinHttpReadData(req.h, buf.data(), want, &read)) {
+                err = "读取下载数据失败 (" + WinHttpErrorText(GetLastError()) + ")";
+                ok = false;
+                break;
+            }
+            if (read == 0) { eof = true; break; }
+            DWORD written = 0;
+            if (!WriteFile(file, buf.data(), read, &written, nullptr) || written != read) {
+                err = "写入文件失败 (错误 " + std::to_string(GetLastError()) + ")";
+                ok = false;
+                break;
+            }
+            done += read;
+            avail -= read;
+            if (onProgress && !onProgress(done, total)) { err = "已取消"; ok = false; break; }
+        }
+    }
+    CloseHandle(file);
+    if (ok && total != 0 && done != total) { err = "下载不完整"; ok = false; }
+    if (!ok) { DeleteFileW(partial.c_str()); return false; }
+    if (!MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        err = "重命名下载文件失败 (错误 " + std::to_string(GetLastError()) + ")";
+        DeleteFileW(partial.c_str());
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -260,6 +432,19 @@ bool RegisterHost(const std::string& baseUrl, const std::string& mac,
     }
     if (const auto* p = v.find("heartbeat_interval_s"); p && p->isNumber())
         heartbeatIntervalS = (int)p->asInt();
+    return true;
+}
+
+bool NasVersion(const std::string& baseUrl, std::string& version, std::string& err) {
+    Response r = GetJson(baseUrl, kApiVersion, 10000);
+    if (!r.ok) { err = r.error; return false; }
+    if (r.status == 404) { err = "NAS 不支持版本查询，请先将 NAS 升级到带 /api/v1/version 的版本"; return false; }
+    if (r.status != 200) { err = "版本查询返回 HTTP " + std::to_string(r.status); return false; }
+    json::Value v;
+    std::string perr;
+    if (!json::Value::Parse(r.body, v, &perr)) { err = "响应解析失败: " + perr; return false; }
+    if (!v["version"].isString() || v["version"].asString().empty()) { err = "响应缺少 version 字段"; return false; }
+    version = v["version"].asString();
     return true;
 }
 
