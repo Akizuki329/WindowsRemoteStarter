@@ -82,12 +82,14 @@ go run ./cmd/server -config config.yaml
 
 ## Docker 部署
 
-将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。Docker 会直接获取配置分支的源码。本地开发可设置 `WRS_BUILD_CONTEXT=.` 使用当前目录。
+将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。Compose 使用内联 Dockerfile 在构建容器中安装 Git 并克隆配置分支，宿主机无需安装 Git。
 
 ```bash
 cp .env.example .env                  # 填写 WRS_ADMIN_PASSWORD 与 WRS_NAS_IP
 docker compose up -d --build
 ```
+
+本地开发可用 `docker build -f nas/Dockerfile -t wrs-nas:local .` 构建工作区代码，再用 `docker compose up -d --no-build` 启动。
 
 - 首次启动自动生成 `certs/ca.crt`、`ca.key`、`nas.crt`、`nas.key`，并写入 `./certs`（重启复用，请保留）。
 - 已有证书直接放进 `certs/`：本 CA 签发的证书在缺失/过期/SAN 不覆盖时会重新签发；非本 CA 签发的外部证书（如 Let's Encrypt）原样保留，不会覆盖。

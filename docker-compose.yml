@@ -2,7 +2,7 @@
 #
 # 启动步骤：
 #   1. cp .env.example .env    # 填管理员密码与 NAS 局域网 IP（也可直接改下面的 environment）
-#   2. docker compose up -d --build  # Docker 从 GitHub 拉取源码，无需在宿主机 git clone
+#   2. docker compose up -d --build  # Git 在构建容器里安装和运行
 #
 # 首次启动会自动生成私有 CA 与 NAS 服务器证书（写入 ./certs），
 # 并直接根据环境变量生成运行配置：宿主机不需要安装 Go，也不需要手工准备 config.yaml。
@@ -14,13 +14,34 @@
 services:
   wrs-nas:
     build:
-      # 本地开发可设 WRS_BUILD_CONTEXT=.。默认由 Docker BuildKit 获取远程源码。
-      context: "${WRS_BUILD_CONTEXT:-${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}#${WRS_SOURCE_REF:-main}}"
-      dockerfile: nas/Dockerfile
+      # 本地上下文无需包含源码。构建容器安装 Git 后再克隆仓库。
+      context: .
+      no_cache: true
       args:
-        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"
         GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
-        WRS_COMMIT: "${WRS_COMMIT:-}"
+        WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
+        WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
+      dockerfile_inline: |
+        FROM golang:1.27-alpine AS toolchain
+        RUN apk add --no-cache ca-certificates curl git
+
+        FROM toolchain AS build
+        ARG GOPROXY
+        ARG WRS_SOURCE_REPO
+        ARG WRS_SOURCE_REF
+        RUN --mount=type=cache,target=/go/pkg/mod \
+            --mount=type=cache,target=/root/.cache/go-build \
+            GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+              git clone --depth=1 --single-branch --branch "$$WRS_SOURCE_REF" -- "$$WRS_SOURCE_REPO" /src \
+            && mkdir /out \
+            && sh /src/nas/docker/build.sh /src /out/wrs-nas
+
+        FROM toolchain
+        COPY --from=build /out/wrs-nas /usr/local/bin/wrs-nas
+        COPY --from=build --chmod=0755 /src/nas/docker/build.sh /src/nas/docker/entrypoint.sh /usr/local/bin/
+        ENV WRS_UPDATE_DIR=/wrs-update/control
+        EXPOSE 8443 8444 9/udp
+        ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
     image: wrs-nas:local
     container_name: wrs-nas
     restart: unless-stopped

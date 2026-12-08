@@ -26,14 +26,14 @@
 
 ### 1. 部署 NAS（Docker，宿主机无需安装 Go/OpenSSL）
 
-在 NAS 的部署目录保存 GitHub 上同一版本的 `docker-compose.yml` 和 `.env.example`，填写管理员密码与 NAS 局域网 IP 后启动。Docker BuildKit 会获取配置分支的源码并构建镜像，宿主机无需克隆仓库。服务首次启动时会自动生成私有 CA 与 NAS 服务器证书。
+在 NAS 的部署目录保存 GitHub 上同一版本的 `docker-compose.yml` 和 `.env.example`，填写管理员密码与 NAS 局域网 IP 后启动。Compose 中的内联 Dockerfile 会在构建容器里安装 Git，再克隆配置分支并构建镜像。宿主机无需安装 Git。服务首次启动时会自动生成私有 CA 与 NAS 服务器证书。
 
 ```bash
 cp .env.example .env          # 编辑 WRS_ADMIN_PASSWORD 和 WRS_NAS_IP
 docker compose up -d --build
 ```
 
-从旧版迁移时，在原部署目录替换 Compose 文件并保留 `.env`、`certs/` 和 `data/`，再执行同一启动命令。本地开发可设置 `WRS_BUILD_CONTEXT=.` 构建当前目录的代码。
+从旧版迁移时，在原部署目录替换 Compose 文件并保留 `.env`、`certs/` 和 `data/`，再执行同一启动命令。本地开发可用 `docker build -f nas/Dockerfile -t wrs-nas:local .` 构建工作区代码，再用 `docker compose up -d --no-build` 启动。
 
 `docker-compose.yml` 中可直接填写的环境变量：
 
@@ -125,7 +125,7 @@ sudo systemctl daemon-reload && sudo systemctl restart docker
 
 **② 构建容器内 `go mod download` 超时**
 
-部署时 Docker BuildKit 需要访问 GitHub，网页更新时运行中的 NAS 容器也需要访问 GitHub。两次构建的 Go 模块代理均由 `.env` 的 `WRS_GOPROXY` 指定，默认走 goproxy.cn。
+首次构建镜像时，构建容器需要访问 GitHub。网页更新时，运行中的 NAS 容器需要访问 GitHub。两次构建的 Go 模块代理均由 `.env` 的 `WRS_GOPROXY` 指定，默认走 goproxy.cn。
 
 **③ 容器报 `permission denied` 读不了 `certs/` 里的证书**
 
