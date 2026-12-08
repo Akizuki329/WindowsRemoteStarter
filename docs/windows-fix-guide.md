@@ -61,7 +61,7 @@ void Clear() {
 
 1. **无服务/管道不可达路径**：`PipeClientLoop`/`ReadPasswordOnce` 在管道不存在时是否稳定重试而不抛异常（当前代码看来是返回 false 重试，需实测）。
 2. **无密码路径**：`GetCredentialCount` 返回 0、`*pbAutoLogonWithDefault = FALSE`、`*pdwDefault = CREDENTIAL_PROVIDER_NO_DEFAULT`（当前代码正确，需确认无未初始化输出）。
-3. **Filter 行为**：`filter.h` 最小实现是否返回合法 HRESULT（任何非 S_OK 的异常码都可能拖垮 LogonUI）。
+3. **Filter 行为**：检查 `UpdateRemoteCredential`。WRS 不替换 RDP 凭据时返回 `E_NOTIMPL`。实机回归时，在浏览器提交工作账号密码后，新建 RDP 会话应能直接进入桌面。
 4. **空凭据防御**：`Get` 到空 user 时不得返回 FINISHED（`DecryptBlob` 已要求 user 非空，保留此校验）。
 5. **崩溃级验证**：在**未注册服务、仅注册 CP** 的状态下进入登录界面——必须正常显示系统密码框，不得出现来回跳。
 

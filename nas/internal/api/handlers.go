@@ -45,7 +45,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint registry.DesktopEndpoint
-	// Only dial the observed LAN peer of an authenticated registration.
+	// The peer is an address hint; registry.Register resolves it against the host adapter.
 	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && peer.Addr().Unmap().IsPrivate() {
 		endpoint.Address = peer.Addr().Unmap().String()
 	}
@@ -66,7 +66,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, codeBadParam, err.Error())
 		return
 	}
-	if previous != endpoint {
+	if previous != s.reg.Get(certMAC).DesktopEndpoint() {
 		s.desktopEndpointChanged(certMAC)
 	}
 	if err := s.saveStateLocked(s.reg.Snapshot()); err != nil {
@@ -335,7 +335,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWake 发送 WOL 亮机命令。
-// MAC 由前端输入；若该 MAC 曾报备过则用其历史 IP 定向发送，否则广播。
+// MAC 用于魔术包载荷，发送目标为局域网广播。
 func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 	mac := config.NormalizeMAC(r.PathValue("mac"))
 	if mac == "" {
@@ -355,11 +355,7 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sendWake(mac string, packet []byte) error {
-	target := ""
-	if e := s.reg.Get(mac); e != nil {
-		target = e.LastIP()
-	}
-	if err := wol.Send(packet, target); err != nil {
+	if err := wol.Send(packet); err != nil {
 		return err
 	}
 	return s.reg.SetPendingOnline(mac)

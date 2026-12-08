@@ -134,7 +134,7 @@
 
 响应 `200`：`{"ok": true, "state": "pending_online"}`
 
-- 该 MAC 曾报备过：用其历史 IP 定向发送；否则局域网广播。
+- 在 NAS 启用的 IPv4 广播接口向 UDP 9 广播魔术包，载荷包含目标 MAC。
 - `wake_timeout_s`（默认 300s）内未报备自动回退 `offline`。
 
 ### 4.3 POST /api/v1/hosts/{mac}/password —— 密码下发

@@ -232,9 +232,9 @@ func TestDesktopAuthenticatedRegistration(t *testing.T) {
 	s.reg.Bind(testMAC, keyID(cert.RawSubjectPublicKeyInfo))
 	report := func(ip, pin string, status int) {
 		req := httptest.NewRequest("POST", "https://nas/api/v1/hosts/register",
-			strings.NewReader(fmt.Sprintf(`{"rdp_sha256":%q,"network":{"ips":["10.1.2.3"]}}`, pin)))
+			strings.NewReader(fmt.Sprintf(`{"rdp_sha256":%q,"network":{"ips":[%q]}}`, pin, ip)))
 		req.TLS.PeerCertificates = []*x509.Certificate{&cert}
-		req.RemoteAddr = net.JoinHostPort(ip, "23456")
+		req.RemoteAddr = net.JoinHostPort("192.168.1.240", "23456")
 		w := httptest.NewRecorder()
 		s.HostHandler().ServeHTTP(w, req)
 		if w.Code != status {
@@ -242,9 +242,9 @@ func TestDesktopAuthenticatedRegistration(t *testing.T) {
 		}
 	}
 	pin := strings.Repeat("01", 32)
-	report("192.168.1.10", pin, 200)
+	report("192.168.1.117", pin, 200)
 	first := s.desktopTarget(testMAC)
-	if first.Address != "192.168.1.10" || first.Fingerprint != strings.TrimSuffix(strings.Repeat("01:", 32), ":") {
+	if first.Address != "192.168.1.117" || first.Fingerprint != strings.TrimSuffix(strings.Repeat("01:", 32), ":") {
 		t.Fatal(first)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -267,6 +267,7 @@ func TestDesktopAuthenticatedRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := registry.New()
+	entries[0].Desktop.Address = "192.168.1.240" // persisted by a NAS version that used the TCP peer
 	after.Restore(entries)
 	if got := after.Get(testMAC).DesktopEndpoint(); got != s.desktopTarget(testMAC) || got.Address != "192.168.1.20" || got.Fingerprint == first.Fingerprint {
 		t.Fatal(got)

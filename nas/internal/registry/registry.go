@@ -5,6 +5,7 @@ package registry
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"sync"
@@ -145,6 +146,34 @@ func (r *Registry) Bind(mac, key string) {
 	e.mu.Unlock()
 }
 
+// desktopAddress selects a private address on the adapter reported by the
+// authenticated host. A proxy or NAT peer may be absent from that adapter.
+func desktopAddress(ips []string, hint string) string {
+	peer, _ := netip.ParseAddr(hint)
+	peer = peer.Unmap()
+	var first netip.Addr
+	for _, raw := range ips {
+		addr, err := netip.ParseAddr(raw)
+		addr = addr.Unmap()
+		if err != nil || !addr.IsPrivate() || addr.Zone() != "" {
+			continue
+		}
+		if addr == peer {
+			return addr.String()
+		}
+		if !first.IsValid() {
+			first = addr
+		}
+	}
+	if first.IsValid() {
+		return first.String()
+	}
+	if len(ips) == 0 && peer.IsPrivate() && peer.Zone() == "" {
+		return peer.String()
+	}
+	return ""
+}
+
 // Register 主机报备：首次见到动态建档，之后更新信息并置为在线。
 func (r *Registry) Register(mac string, req RegisterRequest) error {
 	mac = config.NormalizeMAC(mac)
@@ -159,6 +188,7 @@ func (r *Registry) Register(mac string, req RegisterRequest) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.desktop = req.Desktop
+	e.desktop.Address = desktopAddress(req.Network.IPs, req.Desktop.Address)
 	e.Hostname = req.Host.Hostname
 	e.OSInfo = req.Host.OS
 	if req.Host.Arch != "" {
@@ -302,6 +332,7 @@ func (r *Registry) Restore(list []PersistedEntry) {
 			r.mu.Unlock()
 			continue
 		}
+		p.Desktop.Address = desktopAddress(p.IPs, p.Desktop.Address)
 		e := &Entry{
 			MAC:         mac,
 			publicKey:   p.PublicKey,
@@ -402,16 +433,6 @@ func (e *Entry) SetPreferredIP(ip string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.preferredIP = ip
-}
-
-// LastIP 返回主机最近报备的首个 IP（用于 WOL 定向发送）。
-func (e *Entry) LastIP() string {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if len(e.IPs) == 0 {
-		return ""
-	}
-	return e.IPs[0]
 }
 
 // Snapshot 返回条目快照。

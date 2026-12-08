@@ -36,7 +36,9 @@ public:
 
     IFACEMETHODIMP UpdateRemoteCredential(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*,
                                           CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*) {
-        return S_OK;   // pass-through: never return an error that could break LogonUI
+        // WRS does not replace credentials supplied by the RDP client.
+        // S_OK would tell LogonUI to use the unpopulated output serialization.
+        return E_NOTIMPL;
     }
 
 private:

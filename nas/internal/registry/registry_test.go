@@ -48,7 +48,7 @@ func TestRegisterUpdatesInfo(t *testing.T) {
 	if got := r.Get("aa:bb:cc:dd:ee:ff").Snapshot().Hostname; got != "PC1-NEW" {
 		t.Fatalf("报备应更新信息，得到 %q", got)
 	}
-	if got := r.Get("aa:bb:cc:dd:ee:ff").LastIP(); got != "192.168.1.99" {
+	if got := r.Get("aa:bb:cc:dd:ee:ff").Snapshot().IPs; len(got) != 1 || got[0] != "192.168.1.99" {
 		t.Fatalf("IP 应更新，得到 %q", got)
 	}
 }

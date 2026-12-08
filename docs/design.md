@@ -118,7 +118,7 @@ flowchart TD
 ### ADR-005 主机管理：完全动态注册，配置零主机信息
 
 - NAS 配置文件不含任何主机信息；主机开机后主动报备（MAC、主机名、OS、IP、监听端口），NAS 动态建档驻留内存，重启即清空。
-- 主机列表仅显示已报备/亮机过的主机；亮机时 MAC 由前端输入（主机未开机时列表为空属正常），曾报备过的 MAC 用其历史 IP 定向发送魔术包，否则广播。
+- 主机列表仅显示已报备/亮机过的主机；亮机时 MAC 由前端输入（主机未开机时列表为空属正常），在 NAS 本地 IPv4 广播接口发送含目标 MAC 的魔术包。
 - 密码下发用户名必填（无预配置默认用户）。
 
 ### ADR-006 仅兼容 Windows 11（23H2+）
@@ -159,7 +159,7 @@ Entry {
     State       HostState // PendingOnline / Online / Offline
     Hostname    string    // 全部来自主机报备
     OSInfo      string
-    IPs         []string  // 报备上报，反向下发与 WOL 定向用
+    IPs         []string  // 报备上报，反向下发用
     ListenPort  int
     LastSeen    time.Time // 每次心跳/报备更新
     LastEvent   Event
@@ -178,7 +178,7 @@ Entry {
 ### 4.4 WOL 模块
 
 - 魔术包：6 × 0xFF + 16 × MAC，UDP 端口 9。
-- 发送策略：该 MAC 曾报备过则用其历史 IP 定向发送；未报备过则向 `255.255.255.255` 广播。
+- 发送策略：通过每个已启用、具有 IPv4 地址的广播接口向 `255.255.255.255:9` 发送一次。
 - 亮机后主机进入 PendingOnline 状态，等待报备；`wake_timeout_s`（默认 300s）内未报备自动回退 Offline（前端可见）。
 
 ### 4.5 密码下发与暂存
@@ -702,7 +702,7 @@ services:
 ### 12.4 主机配置核对清单
 
 - BIOS：网卡 WOL 开启（含"PCIe 唤醒/魔术包唤醒"），关闭快速启动（Fast Startup 会导致关机不彻底、WOL 不可靠）。
-- 建议主机设 DHCP 保留（IP 稳定，反向下发与 WOL 定向都依赖它）。
+- WOL 按 MAC 广播，DHCP 地址变化不会改变唤醒目标。
 - 管理工具保存所选物理网卡。首次启动时服务自动申请证书。
 
 ### 12.5 签名流程（测试/正式）
