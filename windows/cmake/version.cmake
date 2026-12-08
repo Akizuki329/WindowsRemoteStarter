@@ -20,7 +20,7 @@ set(commit "")
 find_package(Git QUIET)
 if(GIT_FOUND)
   execute_process(
-    COMMAND "${GIT_EXECUTABLE}" -C "${WRS_ROOT}" rev-parse --short HEAD
+    COMMAND "${GIT_EXECUTABLE}" -C "${WRS_ROOT}" rev-parse HEAD
     OUTPUT_VARIABLE commit
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET
@@ -29,6 +29,9 @@ if(GIT_FOUND)
     set(commit "")
   endif()
 endif()
+# Fixed 7 characters, like nas/Dockerfile (cut -c1-7): `--short` grows with the object
+# count, which made the Windows build differ from the NAS build of the same commit.
+string(SUBSTRING "${commit}" 0 7 commit)
 
 set(full "${release}")
 if(NOT commit STREQUAL "")

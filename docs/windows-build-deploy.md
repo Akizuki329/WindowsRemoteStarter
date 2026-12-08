@@ -60,7 +60,7 @@ cmake --build build/out --config Release
 
 产物在 `windows/build/out/Release/`。
 
-构建版本号自动生成：`windows/cmake/version.cmake` 读取仓库根目录 `__version__`（发布版本，如 `V1.3`）并执行 `git rev-parse --short HEAD`，生成 `build/out/generated/wrs_version_gen.h`（每次构建刷新）。GUI 标题栏、GUI 日志和服务日志都会显示完整版本号 `V1.3-20f3c58`。
+构建版本号自动生成：`windows/cmake/version.cmake` 读取仓库根目录 `__version__`（发布版本，如 `V1.3`）并取当前提交哈希的前 7 位（与 NAS 镜像的截取方式相同，同一提交两端版本号完全一致），生成 `build/out/generated/wrs_version_gen.h`（每次构建刷新）。GUI 标题栏、GUI 日志和服务日志都会显示完整版本号 `V1.3-20f3c58`。
 
 > 换开发机/换证书：`sign.ps1 -Setup` 会复用或新建证书并重新导出 `.cer`。私钥请自行备份（`certmgr.msc` 导出 `WRS Code Signing` 的 .pfx）。
 
