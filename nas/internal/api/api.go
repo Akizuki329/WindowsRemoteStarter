@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -19,6 +21,7 @@ import (
 
 	"wrs-nas/internal/ca"
 	"wrs-nas/internal/config"
+	"wrs-nas/internal/desktop"
 	"wrs-nas/internal/le"
 	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
@@ -44,14 +47,16 @@ type cmdResult struct {
 
 // Server 聚合各依赖并暴露 HTTP 处理器。
 type Server struct {
-	identityMu sync.RWMutex
-	cfg        *config.Config
-	reg        *registry.Registry
-	queue      *passwordq.Queue
-	caMgr      *ca.Manager
-	pusher     *pusher.Client
-	leMgr      *le.Manager
-	webFS      fs.FS
+	dialDesktop desktop.DialContext
+	desktops    desktopSessions
+	identityMu  sync.RWMutex
+	cfg         *config.Config
+	reg         *registry.Registry
+	queue       *passwordq.Queue
+	caMgr       *ca.Manager
+	pusher      *pusher.Client
+	leMgr       *le.Manager
+	webFS       fs.FS
 
 	// selfCert WRS 自签证书（主机端口 mTLS + 管理端口 LE 未启用时的兜底）。
 	selfCert tls.Certificate
@@ -76,15 +81,17 @@ func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
 		return nil, err
 	}
 	return &Server{
-		cfg:      cfg,
-		reg:      reg,
-		queue:    queue,
-		caMgr:    caMgr,
-		pusher:   pushCli,
-		leMgr:    leMgr,
-		webFS:    webFS,
-		selfCert: selfCert,
-		cmdLog:   make(map[string]cmdResult),
+		dialDesktop: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+		cfg:         cfg,
+		desktops:    desktopSessions{sessions: make(map[string]*desktopSession)},
+		reg:         reg,
+		queue:       queue,
+		caMgr:       caMgr,
+		pusher:      pushCli,
+		leMgr:       leMgr,
+		webFS:       webFS,
+		selfCert:    selfCert,
+		cmdLog:      make(map[string]cmdResult),
 	}, nil
 }
 
@@ -112,6 +119,8 @@ func (s *Server) FrontHandler() http.Handler {
 	mux.Handle("POST /api/v1/hosts/{mac}/stop", s.basicAuth(http.HandlerFunc(s.handleStop)))
 	mux.Handle("POST /api/v1/hosts/{mac}/refresh", s.basicAuth(http.HandlerFunc(s.handleRefreshHost)))
 	mux.Handle("GET /api/v1/hosts/{mac}/status", s.basicAuth(http.HandlerFunc(s.handleStatus)))
+
+	s.desktopRoutes(mux)
 
 	// 前端静态页
 	mux.Handle("/", http.FileServerFS(s.webFS))
@@ -163,6 +172,7 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	defer s.closeDesktops("")
 	errCh := make(chan error, 2)
 	go func() {
 		log.Printf("管理端口监听 %s（前端/管理接口%s）", s.cfg.Server.Listen, s.leNote())
@@ -232,6 +242,12 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 }
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(r.ResponseWriter).Hijack()
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code

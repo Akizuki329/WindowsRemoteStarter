@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>远程桌面 · WRS</title><link rel="stylesheet" href="style.css">
+</head>
+<body class="desktop-page">
+<header><h1>远程桌面</h1><a href="/">返回主机列表</a></header>
+<main>
+  <section class="card">
+    <div class="toolbar"><strong id="host"></strong><span id="state" role="status"></span></div>
+    <form id="credentials" hidden autocomplete="off">
+      <label>Windows 工作账号 <input id="account" required placeholder="用户名、域名&#92;用户名或 UPN"></label>
+      <label>密码 <input id="password" type="password" required autocomplete="off"></label>
+      <label>远程分辨率 <select id="resolution"><option>1080p</option><option>720p</option></select></label>
+      <button class="btn btn-primary">连接</button>
+    </form>
+    <div class="host-actions">
+      <button id="disconnect" class="btn">取消</button><button id="retry" class="btn" hidden>重新连接</button>
+      <label id="scaleControl" hidden>显示 <select id="scale"><option value="fit">适应窗口</option><option value="original">原始大小</option></select></label>
+    </div>
+    <div id="clipboard" hidden>
+      <label>发送到远程剪贴板 <textarea id="localText" maxlength="262144" rows="2"></textarea></label>
+      <button class="btn" id="sendText">发送文本</button><button class="btn" id="copyText" disabled>复制到本地</button>
+      <span id="clipStatus" role="status"></span>
+    </div>
+  </section>
+  <div id="viewport"></div>
+</main>
+<script src="auth.js"></script><script src="vendor/guacamole/guacamole-1.6.0.min.js"></script><script src="desktop.js"></script>
+</body></html>

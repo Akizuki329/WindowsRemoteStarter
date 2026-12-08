@@ -1,50 +1,5 @@
 'use strict';
-
-// ==================== 认证 ====================
-const AUTH_KEY = 'wrs_auth';
-
-function getAuth() {
-  return sessionStorage.getItem(AUTH_KEY); // base64(user:pass)
-}
-
-function setAuth(user, pass) {
-  sessionStorage.setItem(AUTH_KEY, btoa(unescape(encodeURIComponent(user + ':' + pass))));
-}
-
-function clearAuth() {
-  sessionStorage.removeItem(AUTH_KEY);
-}
-
-function decodeAuthUser(auth) {
-  try {
-    return decodeURIComponent(escape(atob(auth))).split(':')[0];
-  } catch (_) {
-    return '';
-  }
-}
-
-// ==================== 请求封装 ====================
-async function api(path, options = {}) {
-  const headers = Object.assign({}, options.headers || {});
-  const auth = getAuth();
-  if (auth) headers['Authorization'] = 'Basic ' + auth;
-  if (options.body !== undefined && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-  const resp = await fetch(path, Object.assign({}, options, { headers }));
-  let data = null;
-  try { data = await resp.json(); } catch (_) { /* 无 JSON 响应体 */ }
-  if (resp.status === 401) {
-    clearAuth();
-    showLogin();
-    throw new Error('需要登录');
-  }
-  if (!resp.ok) {
-    throw new Error((data && data.msg) || ('HTTP ' + resp.status));
-  }
-  return data;
-}
-
+window.addEventListener('wrs-unauthorized', showLogin);
 // ==================== UI 元素 ====================
 const loginCard = document.getElementById('loginCard');
 const loginForm = document.getElementById('loginForm');
@@ -138,7 +93,7 @@ async function refreshHosts() {
     const data = await api('/api/v1/hosts');
     connState.textContent = '已连接';
     connState.className = 'badge ok';
-    renderHosts(data.hosts || []);
+    renderHosts((data.hosts || []).map(h => ({...h, desktop: !!data.desktop_hosts?.[h.mac]})));
   } catch (_) {
     connState.textContent = '连接失败';
     connState.className = 'badge err';
@@ -197,6 +152,7 @@ function restoreFormState() {
 // 更新单张卡片的状态信息（不触碰密码输入表单）
 function updateHostCard(card, h) {
   if (!h) return;
+  card.querySelector('[data-desktop]').hidden = !h.desktop;
   const dot = card.querySelector('.dot');
   const badge = card.querySelector('.host-head .badge');
   dot.className = 'dot ' + escapeHtml(h.state);
@@ -246,6 +202,7 @@ function renderHosts(hosts) {
       </div>
       <div class="host-meta"></div>
       <div class="host-actions">
+        <a class="btn" data-desktop hidden href="/desktop.html?mac=${encodeURIComponent(h.mac)}">远程桌面</a>
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
         <button class="btn" data-hooks="${escapeHtml(h.mac)}">Hook 脚本</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>

@@ -40,11 +40,12 @@ target_link_libraries(wrs_common PUBLIC
 
 add_executable(WRSHostService
   service/main.cpp
+  service/rdp_identity.cpp
   service/wrs_service.cpp
   service/listener.cpp
   service/pipe_server.cpp
 )
-target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32)
+target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32 wbemuuid)
 
 add_executable(WRSHostManager WIN32
   gui/main.cpp

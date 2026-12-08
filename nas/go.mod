@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	github.com/go-acme/lego/v4 v4.35.2
+	github.com/gorilla/websocket v1.5.3
 	golang.org/x/crypto v0.50.0
 	golang.org/x/term v0.42.0
 	gopkg.in/yaml.v3 v3.0.1

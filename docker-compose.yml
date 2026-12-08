@@ -85,3 +85,21 @@ services:
     security_opt:
       - no-new-privileges:true
     # 运行镜像为 scratch（无 shell），健康检查请在宿主机探测 https://<NAS>:8443/healthz
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    networks: [desktop]
+    ports:
+      - "127.0.0.1:4822:4822"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    environment:
+      # This dedicated gateway trusts the configured RDP pin only. FreeRDP
+      # can otherwise fall back to the system CA store when no pin matches.
+      SSL_CERT_FILE: /dev/null
+      SSL_CERT_DIR: /run/wrs-empty-trust
+    tmpfs:
+      - /run/wrs-empty-trust:ro,noexec,nosuid,nodev
+networks:
+  desktop: {}

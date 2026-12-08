@@ -38,3 +38,14 @@ wake_timeout_s: 300              # 亮机后等待报备的超时（秒）
 password_ttl_s: 300              # 暂存密码 TTL（秒）
 host_ttl_s: 120                  # 主机心跳 TTL（秒）
 heartbeat_interval_s: 60         # 下发给主机的心跳间隔建议（秒）
+
+# 已登记的主机默认开放桌面，地址和指纹自动从 mTLS 报备取得。
+# 以下是可选的按主机覆盖项，用于固定地址、指纹或限定管理员。
+# 使用覆盖项时替换网段、地址、MAC、用户及 RDP 监听器证书的 SHA-256 指纹。
+# desktop:
+#   allowed_networks: ["192.168.1.0/24"]
+#   hosts:
+#     "00:11:22:33:44:55":
+#       address: "192.168.1.20"
+#       fingerprint: "<64 个十六进制字符，也接受冒号分隔>"
+#       users: ["admin"]

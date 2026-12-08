@@ -5,5 +5,5 @@ import "embed"
 
 // FS 前端静态资源文件系统（index.html / app.js / style.css）。
 //
-//go:embed index.html app.js style.css
+//go:embed *.html *.js *.css vendor
 var FS embed.FS

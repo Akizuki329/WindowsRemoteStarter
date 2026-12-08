@@ -1,10 +1,10 @@
 # 浏览器远程桌面设计
 
-**状态**：首版实施要求已确认，待开发及 NAS、Windows 实机验证。
+**状态**：NAS 侧首版已实现，配置和部署步骤见 [NAS 使用说明](../nas/README.md#浏览器远程桌面)。目标 Windows 实机与家庭公网性能待验收。
 
 ## 首版架构
 
-Linux NAS 上的 WRS Go 服务负责浏览器桌面网关的认证、授权、唤醒、会话管理和 WebSocket 转发。新增一个独立的 `guacd` 容器承担 RDP 协议转换，Windows 端启用系统自带的远程桌面，浏览器用 `guacamole-common-js` 显示画面和传输键鼠。首版无需修改 Windows WRS 服务或凭据提供程序，也无需部署 Guacamole Java Web 应用和数据库。Apache Guacamole 采用 Apache License 2.0，随 WRS 分发浏览器构建产物时保留对应许可证和 NOTICE。 [Guacamole 架构](https://guacamole.apache.org/doc/gug/guacamole-architecture.html) · [上游许可证](https://github.com/apache/guacamole-client/blob/1.6.0/LICENSE)
+Linux NAS 上的 WRS Go 服务负责浏览器桌面网关的认证、授权、唤醒、会话管理和 WebSocket 转发。新增一个独立的 `guacd` 容器承担 RDP 协议转换，Windows 端启用系统自带的远程桌面，浏览器用 `guacamole-common-js` 显示画面和传输键鼠。Windows WRS 服务负责读取并报备本机 RDP 监听器证书指纹。Apache Guacamole 采用 Apache License 2.0，随 WRS 分发浏览器构建产物时保留对应许可证和 NOTICE。 [Guacamole 架构](https://guacamole.apache.org/doc/gug/guacamole-architecture.html) · [上游许可证](https://github.com/apache/guacamole-client/blob/1.6.0/LICENSE)
 
 首版面向单用户编程、终端和日常办公，目标主机为支持 RDP 服务端的 Windows 11 专业版、企业版或教育版。家庭版不能作为原生 RDP 主机。Windows 客户端系统的本地与远程交互受会话策略约束，RDP 接入可能锁定本地控制台。使用日常 Windows 工作账号接续编程环境，实机验证本地锁屏、远程断线重连和回到本地解锁后的桌面状态。 [Microsoft 远程桌面启用指南](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
 
@@ -26,16 +26,14 @@ flowchart LR
 | [管理路由与认证](../nas/internal/api/api.go) | 在 `FrontHandler` 新增桌面路由。普通接口沿用 Basic Auth，桌面升级使用下文的会话凭据 |
 | [WOL 与状态接口](../nas/internal/api/handlers.go) | 抽取现有 WOL 业务逻辑供两处共用。桌面连接有单独的就绪状态 |
 | [主机注册表](../nas/internal/registry/registry.go) | 以规范化 MAC 和已绑定公钥识别设备。报备地址及首选 IP 继续服务现有控制链路 |
-| [浏览器前端](../nas/web/app.js) | 为已启用主机增加「远程桌面」。显示唤醒进度、连接失败原因与断开操作，桌面页加载本地打包的 JS |
+| [浏览器前端](../nas/web/app.js) | 为已登记主机增加「远程桌面」。显示唤醒进度、连接失败原因与断开操作，桌面页加载本地打包的 JS |
 | `nas/internal/desktop/` | 新增桌面授权、内存会话、guacd 握手和转发。由 NAS 进程管理生命周期 |
 
 ### 主机配置与权限
 
-管理员在 NAS 配置文件中按已登记主机的规范化 MAC 启用桌面，填写固定 LAN 地址、RDP 证书指纹和允许连接的 WRS 用户。保存后重启 WRS 生效。未配置的主机继续提供原有管理功能。所有 WRS 账号均视为受信管理员，沿用现有 Basic Auth。桌面白名单只控制桌面访问，原有唤醒、关机、钩子等管理权限照旧。首版复用现有登录，不增加 MFA 或桌面专用角色。
+所有已绑定公钥的登记主机默认提供桌面入口，沿用 WRS 管理员登录。Windows WRS 服务通过现有 mTLS 注册请求上报 `rdp_sha256`。NAS 保存该登记连接的私有 LAN 地址和指纹，端口固定为 3389。升级 Windows 服务后原主机自动补报，地址或证书变化时重新报备。准备中的唤醒任务使用新地址继续探测，已有连接和待使用的登录票据遇到目标变化时失效。
 
-使用 DHCP 保留地址，RDP 端口固定为 3389。Go 在探测和连接前校验允许的 LAN 网段及登记设备的公钥绑定。连接目标取自服务端配置，浏览器只选择主机、会话及显示档位。Windows 报备 IP 仅供诊断。
-
-管理员从 Windows 本机核实 RDP 监听器实际使用的证书，将指纹录入配置。WRS 注册公钥与 RDP 证书分别验证。Go 在 RDP 握手参数中向 guacd 提供 `cert-fingerprints`，由 guacd 在实际连接中核验。指纹不符时终止连接，页面提示核实证书。换证后由管理员重新核实、更新配置并重启 WRS。[Guacamole RDP 证书配置](https://guacamole.apache.org/doc/1.6.0/gug/configuring-guacamole.html#rdp)
+每次连接同时执行 NAS 证书预检与 guacd 实际 RDP 握手校验。尚未取得主机指纹时显示报备提示。原有显式配置可作为该主机的覆盖项，保留已设置的访问限制。
 
 ## 使用流程与 API
 
@@ -73,7 +71,7 @@ flowchart LR
 
 现有 [Compose](../docker-compose.yml) 为 `wrs-nas` 使用 `network_mode: host`，以宿主网络发送 WOL 广播。首选在独立 bridge 上运行 guacd，只向 NAS 宿主的回环地址发布 `127.0.0.1:4822:4822`，Go 连接 `127.0.0.1:4822`。使用镜像验证端口绑定，限制 bridge 上其他容器的访问和 guacd 到登记主机 TCP 3389 的出站，实测 Windows 侧看到的源地址后再设防火墙。验收必须从其他 LAN 主机验证 4822 不可达。若目标 Docker 或 NAS 无法保证回环映射隔离，可改用 host 网络并显式让 guacd 只监听回环，再重复监听和外部可达性检查。部署时固定 guacd 镜像与浏览器库的配套版本，确认 NAS 架构、镜像来源与安全更新。 [Docker host 网络](https://docs.docker.com/engine/network/drivers/host/) · [Guacamole Docker 安装](https://guacamole.apache.org/doc/gug/guacamole-docker.html)
 
-桌面模块默认关闭。管理员可在配置中禁用桌面模块，重启 WRS 并停止 guacd。重启时释放桌面连接与配额，WRS 重启后继续提供原有管理功能。
+标准 Compose 部署默认启动桌面网关。停止 guacd 将中断桌面连接。重启时释放桌面连接与配额，WRS 重启后继续提供原有管理功能。
 
 ## 家宽上行与实机验收
 
@@ -95,7 +93,7 @@ flowchart LR
 | 工作账号与桌面接续 | 本地打开带未保存标签页的 IDE，远程接入、断开、以同一工作账号重连，再回到本地解锁。记录每次 IDE 和标签页的状态，验证中文输入及终端回显 |
 | 显示与剪贴板 | 验证两个分辨率档位、本地缩放和切换档位时的重新登录。双向传递含中文的多行报错，核对文本与换行，确认远程复制后须主动操作才覆盖本地剪贴板 |
 | 开关机联动 | 在线直连，离线点击一次唤醒并进入连接流程。重复点击复用唤醒任务，慢启动、RDP 未开启和取消均有明确结果，原有 WRS 功能通过回归 |
-| 隧道与权限 | 浏览器通过 NAS 域名完成升级。白名单外用户无法建立桌面会话，原有管理权限照旧。跨源、跨用户、过期及重复使用的授权全部拒绝，敏感材料未出现在日志和 URL |
+| 隧道与权限 | 浏览器通过 NAS 域名完成升级。已登录管理员默认可为登记主机创建自己的会话，显式覆盖项沿用其用户限制。跨源、跨用户、过期及重复使用的授权全部拒绝，敏感材料未出现在日志和 URL |
 | 生命周期 | guacd 停机、断网、慢客户端、权限撤销及 NAS 关闭均释放连接与配额。恢复后可以重新建立会话 |
 | 真实链路性能 | 在 10 Mbps、约 150 ms RTT 的档位持续完成 30 分钟编程和终端操作。建议初始门槛为键入反馈 P95 不超过 300 ms。同步记录 720p 回退结果和 NAS 资源占用 |
 

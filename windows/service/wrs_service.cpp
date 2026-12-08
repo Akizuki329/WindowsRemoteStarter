@@ -16,9 +16,11 @@
 
 namespace wrs {
 
+std::string ReadRdpFingerprint();
+
 namespace {
 
-std::string BuildRegisterBody(const Config& cfg, const std::string& mac, const std::vector<std::string>& addresses) {
+std::string BuildRegisterBody(const Config& cfg, const std::string& mac, const std::vector<std::string>& addresses, const std::string& rdpFingerprint) {
     json::Value body = json::Value::MakeObject();
     body.set("protocol", json::Value::IntVal(kProtocolVersion));
     body.set("mac", json::Value::StrVal(mac));
@@ -37,6 +39,7 @@ std::string BuildRegisterBody(const Config& cfg, const std::string& mac, const s
     net.set("ips", std::move(ips));
     net.set("listen_port", json::Value::IntVal(cfg.listen_port));
     body.set("network", std::move(net));
+    body.set("rdp_sha256", json::Value::StrVal(rdpFingerprint));
 
     return body.Dump();
 }
@@ -76,6 +79,7 @@ void RunServiceWorker(HANDLE stopEvent) {
     };
     std::vector<std::string> listenerIPs;
     int hbInterval = cfg.heartbeat_interval_s;
+    std::string reportedFingerprint;
     int hbFails = 0;
     ULONGLONG lastHb = 0;
 
@@ -135,8 +139,10 @@ void RunServiceWorker(HANDLE stopEvent) {
             }
             int hbOut = 0;
             bool certError = false;
-            if (http::RegisterHost(cfg.HostUrl(), mac, thumbprint, BuildRegisterBody(cfg, mac, ips),
+            auto fingerprint = ReadRdpFingerprint();
+            if (http::RegisterHost(cfg.HostUrl(), mac, thumbprint, BuildRegisterBody(cfg, mac, ips, fingerprint),
                                    hbOut, err, &certError)) {
+                reportedFingerprint = fingerprint;
                 if (hbOut > 0) hbInterval = hbOut;
                 Log(LogLevel::Info, "报备成功 (heartbeat=%ds)", hbInterval);
                 hbFails = 0;
@@ -161,6 +167,10 @@ void RunServiceWorker(HANDLE stopEvent) {
                 lastHb = now;
                 if (!listener.Running() || adapterAddresses() != listenerIPs) {
                     listener.Stop();
+                    st = State::Registering;
+                    break;
+                }
+                if (ReadRdpFingerprint() != reportedFingerprint) {
                     st = State::Registering;
                     break;
                 }

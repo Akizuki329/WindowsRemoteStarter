@@ -29,7 +29,8 @@ const defaultCertDir = "/certs"
 
 // Config NAS 服务配置。
 type Config struct {
-	Server struct {
+	Desktop DesktopConfig `yaml:"desktop,omitempty"`
+	Server  struct {
 		Listen  string `yaml:"listen"`   // HTTPS 监听地址（管理端口：前端/enroll/管理接口）
 		TLSCert string `yaml:"tls_cert"` // 服务器证书（WRS 自签，供主机端口使用；管理端口在 LE 启用时被覆盖）
 		TLSKey  string `yaml:"tls_key"`  // 服务器私钥
@@ -277,7 +278,7 @@ func (c *Config) validate() error {
 			return errors.New("启用 Let's Encrypt 时必须设置 WRS_LE_DOMAIN 与 WRS_LE_EMAIL")
 		}
 	}
-	return nil
+	return c.validateDesktop()
 }
 
 // Marshal 输出生效配置的 YAML（供 -write-config 落盘复查；只含 bcrypt 哈希，不含明文密码）。

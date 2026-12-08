@@ -31,15 +31,21 @@ var (
 )
 
 // PersistedEntry 持久化的主机记录（仅非敏感信息：显示与反向下发选路用）。
+type DesktopEndpoint struct {
+	Address     string `json:"address"`
+	Fingerprint string `json:"fingerprint"`
+}
+
 type PersistedEntry struct {
-	PublicKey   string    `json:"public_key,omitempty"`
-	MAC         string    `json:"mac"`
-	Hostname    string    `json:"hostname"`
-	OSInfo      string    `json:"os"`
-	IPs         []string  `json:"ips"`
-	ListenPort  int       `json:"listen_port"`
-	PreferredIP string    `json:"preferred_ip"`
-	LastSeen    time.Time `json:"last_seen"`
+	Desktop     DesktopEndpoint `json:"desktop,omitzero"`
+	PublicKey   string          `json:"public_key,omitempty"`
+	MAC         string          `json:"mac"`
+	Hostname    string          `json:"hostname"`
+	OSInfo      string          `json:"os"`
+	IPs         []string        `json:"ips"`
+	ListenPort  int             `json:"listen_port"`
+	PreferredIP string          `json:"preferred_ip"`
+	LastSeen    time.Time       `json:"last_seen"`
 }
 
 // Event 主机最近一次状态事件。
@@ -50,8 +56,9 @@ type Event struct {
 
 // RegisterRequest 主机报备负载（全部来自主机注册请求）。
 type RegisterRequest struct {
-	Host    HostInfo    `json:"host"`
-	Network NetworkInfo `json:"network"`
+	Desktop DesktopEndpoint `json:"-"`
+	Host    HostInfo        `json:"host"`
+	Network NetworkInfo     `json:"network"`
 }
 
 // HostInfo 主机硬件/系统信息。
@@ -71,6 +78,7 @@ type NetworkInfo struct {
 
 // Entry 一台主机的运行时信息（全部来自报备）。
 type Entry struct {
+	desktop     DesktopEndpoint
 	publicKey   string
 	mu          sync.RWMutex
 	MAC         string // 规范化 MAC（= 客户端证书 CN）
@@ -150,6 +158,7 @@ func (r *Registry) Register(mac string, req RegisterRequest) error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.desktop = req.Desktop
 	e.Hostname = req.Host.Hostname
 	e.OSInfo = req.Host.OS
 	if req.Host.Arch != "" {
@@ -267,6 +276,7 @@ func (r *Registry) Snapshot() []PersistedEntry {
 		out = append(out, PersistedEntry{
 			MAC:         e.MAC,
 			PublicKey:   e.publicKey,
+			Desktop:     e.desktop,
 			Hostname:    e.Hostname,
 			OSInfo:      e.OSInfo,
 			IPs:         append([]string(nil), e.IPs...),
@@ -295,6 +305,7 @@ func (r *Registry) Restore(list []PersistedEntry) {
 		e := &Entry{
 			MAC:         mac,
 			publicKey:   p.PublicKey,
+			desktop:     p.Desktop,
 			State:       StateOffline,
 			Hostname:    p.Hostname,
 			OSInfo:      p.OSInfo,
@@ -417,4 +428,10 @@ func (e *Entry) Snapshot() HostView {
 		LastSeen:  e.LastSeen,
 		LastEvent: e.LastEvent,
 	}
+}
+
+func (e *Entry) DesktopEndpoint() DesktopEndpoint {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.desktop
 }

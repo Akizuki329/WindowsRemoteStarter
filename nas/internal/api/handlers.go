@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -17,16 +18,17 @@ import (
 
 // registerBody 主机报备请求体。
 type registerBody struct {
-	Protocol int                  `json:"protocol"`
-	MAC      string               `json:"mac"`
-	Host     registry.HostInfo    `json:"host"`
-	Network  registry.NetworkInfo `json:"network"`
+	RDPFingerprint string               `json:"rdp_sha256"`
+	Protocol       int                  `json:"protocol"`
+	MAC            string               `json:"mac"`
+	Host           registry.HostInfo    `json:"host"`
+	Network        registry.NetworkInfo `json:"network"`
 }
 
 // handleRegister 主机报备（mTLS）：证书 CN 即主机身份，动态建档驻留内存。
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
 	certMAC, err := s.requireHostCert(r)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, codeInvalidCert, err.Error())
@@ -42,11 +44,33 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, codeInvalidCert, "请求体 MAC 与证书身份不一致")
 		return
 	}
+	var endpoint registry.DesktopEndpoint
+	// Only dial the observed LAN peer of an authenticated registration.
+	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && peer.Addr().Unmap().IsPrivate() {
+		endpoint.Address = peer.Addr().Unmap().String()
+	}
+	if body.RDPFingerprint != "" {
+		pin, err := config.NormalizeFingerprint(body.RDPFingerprint)
+		if err != nil {
+			writeErr(w, 400, codeBadParam, "RDP 证书指纹格式无效")
+			return
+		}
+		endpoint.Fingerprint = pin
+	}
+	previous := s.reg.Get(certMAC).DesktopEndpoint()
 	if err := s.reg.Register(certMAC, registry.RegisterRequest{
+		Desktop: endpoint,
 		Host:    body.Host,
 		Network: body.Network,
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, codeBadParam, err.Error())
+		return
+	}
+	if previous != endpoint {
+		s.desktopEndpointChanged(certMAC)
+	}
+	if err := s.saveStateLocked(s.reg.Snapshot()); err != nil {
+		writeErr(w, 500, codeBadParam, "报备状态保存失败")
 		return
 	}
 	go s.flushQueued(certMAC)
@@ -292,13 +316,22 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reg.Remove(mac)
+	s.closeDesktops(mac)
 	s.queue.Delete(mac) // 配套清理该主机的暂存密码（清零销毁）
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleListHosts 主机列表（动态注册的主机）。
-func (s *Server) handleListHosts(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hosts": s.reg.View()})
+func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
+	user, _, _ := r.BasicAuth()
+	hosts := s.reg.View()
+	available := make(map[string]bool)
+	for _, h := range hosts {
+		if s.desktopAllowed(h.MAC, user) {
+			available[h.MAC] = true
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hosts": hosts, "desktop_hosts": available})
 }
 
 // handleWake 发送 WOL 亮机命令。
@@ -314,17 +347,20 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, codeBadParam, err.Error())
 		return
 	}
-	target := ""
-	if e := s.reg.Get(mac); e != nil {
-		target = e.LastIP() // 报备过的用历史 IP 定向
-	}
-	if err := wol.Send(packet, target); err != nil {
-		writeErr(w, http.StatusInternalServerError, codeBadParam, err.Error())
-		return
-	}
-	if err := s.reg.SetPendingOnline(mac); err != nil {
+	if err := s.sendWake(mac, packet); err != nil {
 		writeErr(w, http.StatusInternalServerError, codeBadParam, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "pending_online"})
+}
+
+func (s *Server) sendWake(mac string, packet []byte) error {
+	target := ""
+	if e := s.reg.Get(mac); e != nil {
+		target = e.LastIP()
+	}
+	if err := wol.Send(packet, target); err != nil {
+		return err
+	}
+	return s.reg.SetPendingOnline(mac)
 }
