@@ -10,6 +10,10 @@ const connState = document.getElementById('connState');
 const userInfo = document.getElementById('userInfo');
 const logoutBtn = document.getElementById('logoutBtn');
 const nasVersion = document.getElementById('nasVersion');
+const nasUpdateBtn = document.getElementById('nasUpdateBtn');
+const nasUpdateStatus = document.getElementById('nasUpdateStatus');
+let nasUpdateTimer;
+let nasUpdating = false;
 
 // NAS 版本（免认证）：显示在页头，Windows 管理工具「检查更新」以此为准。
 async function loadVersion() {
@@ -26,6 +30,10 @@ function showLogin() {
   mainSection.hidden = true;
   userInfo.textContent = '';
   logoutBtn.hidden = true;
+  nasUpdateBtn.hidden = true;
+  nasUpdateStatus.hidden = true;
+  clearTimeout(nasUpdateTimer);
+  nasUpdating = false;
   stopPolling();
 }
 
@@ -34,8 +42,56 @@ function showMain(user) {
   mainSection.hidden = false;
   userInfo.textContent = '已登录：' + user;
   logoutBtn.hidden = false;
+  refreshNASUpdate();
   startPolling();
 }
+
+async function refreshNASUpdate() {
+  clearTimeout(nasUpdateTimer);
+  try {
+    const { state } = await api('/api/v1/nas/update', { cache: 'no-store' });
+    if (!getAuth()) return;
+    nasUpdateBtn.hidden = state === 'disabled';
+    nasUpdateBtn.disabled = state === 'running';
+    const messages = {
+      running: '正在拉取、构建或切换版本…',
+      updated: 'NAS 已更新',
+      up_to_date: 'NAS 已是最新版本',
+      build_failed: '拉取或构建失败，请查看 NAS 容器日志',
+      start_failed: '新版本启动失败，已尝试恢复原版本',
+      interrupted: '上次更新已中断',
+    };
+    nasUpdateStatus.textContent = messages[state] || '';
+    nasUpdateStatus.hidden = !messages[state];
+    if (nasUpdating && state === 'updated') {
+      window.location.reload();
+      return;
+    }
+    nasUpdating = state === 'running';
+  } catch (_) {
+    // The HTTPS listener is briefly unavailable during a version switch.
+    if (nasUpdating) nasUpdateStatus.textContent = '等待 NAS 服务重新连接…';
+  }
+  if (nasUpdating && getAuth()) nasUpdateTimer = setTimeout(refreshNASUpdate, 3000);
+}
+
+nasUpdateBtn.onclick = () => showModal({
+  title: '更新 NAS 服务',
+  bodyHTML: '<p>从配置的源码分支拉取并重新构建。切换版本时网页会短暂断开，正在进行的远程桌面会话会结束。</p>',
+  confirmText: '开始更新',
+  danger: false,
+  onConfirm: async () => {
+    nasUpdateBtn.disabled = true;
+    try {
+      await api('/api/v1/nas/update', { method: 'POST', headers: { 'X-WRS-Update': '1' } });
+      nasUpdating = true;
+    } catch (e) {
+      nasUpdateBtn.disabled = false;
+      showToast(e.message, 'err');
+    }
+    await refreshNASUpdate();
+  },
+});
 
 // ==================== 模态框与 Toast（替代原生 confirm/alert） ====================
 // 原生 confirm/alert 一旦被浏览器勾选"阻止对话框"会静默失效（按钮永久失灵），

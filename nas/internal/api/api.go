@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -124,6 +125,7 @@ func (s *Server) FrontHandler() http.Handler {
 	mux.Handle("GET /api/v1/hosts/{mac}/status", s.basicAuth(http.HandlerFunc(s.handleStatus)))
 
 	s.desktopRoutes(mux)
+	s.updateRoutes(mux, os.Getenv("WRS_UPDATE_DIR"))
 
 	// 前端静态页
 	mux.Handle("/", http.FileServerFS(s.webFS))

@@ -25,7 +25,7 @@ nas/
 │   ├── gen-certs.sh     # 私有 CA + NAS 服务器证书生成（多 IP SAN，可选）
 │   ├── hashpw.go        # Basic Auth bcrypt 哈希生成（可选，Docker 部署不再需要）
 │   └── simhost/         # 联调模拟器（完整模拟主机侧行为）
-├── Dockerfile           # 多阶段构建（golang:alpine → scratch）；上下文为仓库根目录，写入 __version__ + git 哈希
+├── Dockerfile           # 构建 NAS 程序及容器镜像，保留网页更新所需的 Git 和 Go
 └── config.example.yaml  # 配置示例（不含主机信息）
 ```
 
@@ -82,8 +82,9 @@ go run ./cmd/server -config config.yaml
 
 ## Docker 部署
 
+将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。Docker 会直接获取配置分支的源码。本地开发可设置 `WRS_BUILD_CONTEXT=.` 使用当前目录。
+
 ```bash
-# 在仓库根目录（WindowsRemoteStarter/）
 cp .env.example .env                  # 填写 WRS_ADMIN_PASSWORD 与 WRS_NAS_IP
 docker compose up -d --build
 ```
@@ -92,6 +93,7 @@ docker compose up -d --build
 - 已有证书直接放进 `certs/`：本 CA 签发的证书在缺失/过期/SAN 不覆盖时会重新签发；非本 CA 签发的外部证书（如 Let's Encrypt）原样保留，不会覆盖。
 - 用域名访问时可以同时设置 `WRS_NAS_HOST=nas.local`，证书会包含该 DNS SAN。
 - 访问：`https://<NAS_IP>:8443`（自签证书需在浏览器信任 `certs/ca.crt`）。
+- 管理页的「一键更新」从 `WRS_SOURCE_REPO` 的 `WRS_SOURCE_REF` 分支拉取最新提交，默认使用项目 GitHub 仓库的 `main`。容器内构建并替换 NAS 程序，更新结果保存在 `wrs-update` 卷。更新 Dockerfile、基础镜像或容器启动脚本时，需重新构建镜像。
 - 需要检查容器实际使用的配置时，给启动参数加上 `-write-config /config/config.yaml` 并挂载可写目录：
   ```yaml
   volumes:

@@ -12,6 +12,7 @@
     <div class="header-right">
       <span id="nasVersion" class="muted" title="NAS 服务版本（Windows 管理工具「检查更新」以此为准）"></span>
       <span id="userInfo" class="muted"></span>
+      <button id="nasUpdateBtn" class="btn btn-ghost" hidden>一键更新</button>
       <button id="logoutBtn" class="btn btn-ghost" hidden>退出登录</button>
     </div>
   </header>
@@ -37,6 +38,7 @@
         <div class="toolbar">
           <h2>主机列表</h2>
           <div class="toolbar-right">
+            <span id="nasUpdateStatus" class="muted" role="status" hidden></span>
             <span id="connState" class="badge">-</span>
           </div>
         </div>

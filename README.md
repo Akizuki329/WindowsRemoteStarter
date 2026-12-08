@@ -26,13 +26,14 @@
 
 ### 1. 部署 NAS（Docker，宿主机无需安装 Go/OpenSSL）
 
-镜像首次启动时会自动生成私有 CA 与 NAS 服务器证书，并直接根据环境变量生成运行配置——
-不再需要手工复制 `config.yaml`，也不需要运行 `go run scripts/hashpw.go` 生成密码哈希：
+在 NAS 的部署目录保存 GitHub 上同一版本的 `docker-compose.yml` 和 `.env.example`，填写管理员密码与 NAS 局域网 IP 后启动。Docker BuildKit 会获取配置分支的源码并构建镜像，宿主机无需克隆仓库。服务首次启动时会自动生成私有 CA 与 NAS 服务器证书。
 
 ```bash
-cp .env.example .env          # 填管理员密码与 NAS 局域网 IP（也可以直接改 docker-compose.yml）
+cp .env.example .env          # 编辑 WRS_ADMIN_PASSWORD 和 WRS_NAS_IP
 docker compose up -d --build
 ```
+
+从旧版迁移时，在原部署目录替换 Compose 文件并保留 `.env`、`certs/` 和 `data/`，再执行同一启动命令。本地开发可设置 `WRS_BUILD_CONTEXT=.` 构建当前目录的代码。
 
 `docker-compose.yml` 中可直接填写的环境变量：
 
@@ -40,7 +41,8 @@ docker compose up -d --build
 |---|---|
 | `WRS_ADMIN_USER` / `WRS_ADMIN_PASSWORD` | 前端登录账号；明文密码在容器启动时用 bcrypt 哈希，不落盘 |
 | `WRS_ADMIN_PASSWORD_HASH` | 可选，直接提供 bcrypt 哈希（与明文密码二选一） |
-| `WRS_GOPROXY` | 构建镜像时拉取 Go 依赖的模块代理；默认 `https://goproxy.cn,direct`（国内源），能直连外网的环境可改为 `https://proxy.golang.org,direct` |
+| `WRS_SOURCE_REPO` / `WRS_SOURCE_REF` | 初次部署和网页更新的源码来源，默认 `https://github.com/Akizuki329/WindowsRemoteStarter.git` 的 `main` 分支。使用 NAS 可访问的可信 HTTPS Git 仓库 |
+| `WRS_GOPROXY` | 首次构建和网页更新使用的 Go 模块代理，默认 `https://goproxy.cn,direct`，可改为 `https://proxy.golang.org,direct` |
 | `WRS_NAS_IP` / `WRS_NAS_HOST` | NAS 的局域网 IP / 域名，写入证书 SAN（浏览器与 Windows 主机都用它访问） |
 | `WRS_CERT_DIR` | 证书目录（默认 `/certs`，对应 `./certs` 挂载） |
 | `WRS_AUTO_CERTS` | 默认 `true`：证书缺失时自动生成，已有有效证书不覆盖 |
@@ -51,7 +53,8 @@ docker compose up -d --build
 ### 版本与更新
 
 - **版本号**：仓库根目录 `__version__` 保存发布版本（如 `V1.3`），构建时自动拼上当前提交短哈希，得到完整版本号 `V1.3-20f3c58`。NAS 镜像（`docker compose up -d --build`）与 Windows 端（CMake 构建）都从这两处自动取值，无需手改代码。
-- **以 NAS 为准**：NAS 侧手动更新（改 `__version__` → 提交 → 重新 `docker compose up -d --build`）。`GET /api/v1/version` 和网页页头都会显示 NAS 版本。
+- **NAS 一键更新**：登录管理页，点击页头「一键更新」。服务会从配置的 Git 分支拉取最新提交，重新构建 NAS 程序，切换后检查新版本是否已开始提供服务。拉取或构建失败时旧版本继续运行，新版本启动失败时恢复旧版本。切换会短暂中断网页和正在进行的远程桌面会话。成功安装的版本保存在 `wrs-update` Docker 卷，容器重建后仍会使用它。详细失败原因可运行 `docker compose logs wrs-nas` 查看。
+- **容器本身的更新**：Dockerfile、基础镜像、启动脚本和 Compose 配置有变更时，下载新版 Compose 文件后运行 `docker compose up -d --build`。网页一键更新负责 NAS 程序及其网页资源。`GET /api/v1/version` 和网页页头会显示当前运行版本。
 - **Windows 端自动更新**：管理工具启动时自动核对 NAS 版本（比较完整版本号，包括提交哈希），不一致就在标题栏提示；点「立即更新」后自动下载 GitHub 最新 Release 的 zip、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
 - **发布 Windows 包**：发布版本改为 `V1.x` 并提交后，运行 `windows\scripts\package.ps1` 生成 `dist/WRS-windows-v1.x.zip`（见下文「打包 Windows 分发包」），在 GitHub 以同名 tag（`V1.x`）建 Release 并把该 zip 作为附件上传。
 
@@ -122,7 +125,7 @@ sudo systemctl daemon-reload && sudo systemctl restart docker
 
 **② 构建容器内 `go mod download` 超时**
 
-构建容器（BuildKit）不继承 dockerd 的代理，Go 依赖默认直连被墙的 `proxy.golang.org`。已通过 `.env` 的 `WRS_GOPROXY` 解决（默认走 goproxy.cn，见上表），无需额外操作。
+部署时 Docker BuildKit 需要访问 GitHub，网页更新时运行中的 NAS 容器也需要访问 GitHub。两次构建的 Go 模块代理均由 `.env` 的 `WRS_GOPROXY` 指定，默认走 goproxy.cn。
 
 **③ 容器报 `permission denied` 读不了 `certs/` 里的证书**
 

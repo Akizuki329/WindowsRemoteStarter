@@ -2,7 +2,7 @@
 #
 # 启动步骤：
 #   1. cp .env.example .env    # 填管理员密码与 NAS 局域网 IP（也可直接改下面的 environment）
-#   2. docker compose up -d --build
+#   2. docker compose up -d --build  # Docker 从 GitHub 拉取源码，无需在宿主机 git clone
 #
 # 首次启动会自动生成私有 CA 与 NAS 服务器证书（写入 ./certs），
 # 并直接根据环境变量生成运行配置：宿主机不需要安装 Go，也不需要手工准备 config.yaml。
@@ -10,27 +10,28 @@
 # 国内网络环境拉取基础镜像失败时，任选其一：
 #   a) 给 dockerd 进程配代理（见根 README「国内网络环境的三个坑」）
 #   b) /etc/docker/daemon.json 配置 registry-mirrors（如 https://docker.m.daocloud.io）
-# 构建时 Go 依赖走 .env 的 WRS_GOPROXY（默认 goproxy.cn），与上述无关。
+# 构建和网页更新时 Go 依赖走 .env 的 WRS_GOPROXY（默认 goproxy.cn）。
 services:
   wrs-nas:
     build:
-      # 上下文为仓库根目录：镜像需要读取 __version__ 与 .git 提交哈希写入版本号
-      # （根目录 .dockerignore 只放行 nas/、__version__ 和 .git 的 HEAD/refs）。
-      context: .
+      # 本地开发可设 WRS_BUILD_CONTEXT=.。默认由 Docker BuildKit 获取远程源码。
+      context: "${WRS_BUILD_CONTEXT:-${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}#${WRS_SOURCE_REF:-main}}"
       dockerfile: nas/Dockerfile
       args:
-        # 构建镜像时拉取 Go 依赖的模块代理（见 .env 的 WRS_GOPROXY；默认国内源）
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"
         GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
-        # 提交短哈希（可选）：WRS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
-        # 不传时 Dockerfile 自行从 .git/HEAD 解析；git worktree 等解析不到的情况版本号只含 V1.x。
         WRS_COMMIT: "${WRS_COMMIT:-}"
-    image: wrs-nas:1.0
+    image: wrs-nas:local
     container_name: wrs-nas
     restart: unless-stopped
+    init: true
     # host 网络：WOL 魔术包（UDP 9 广播）必须从宿主机物理网卡发出，
     # bridge 模式下容器广播出不了 docker 网桥。端口直接监听宿主（8443/8444/9）。
     network_mode: host
     environment:
+      WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
+      WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
+      GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
       # ---------- 管理员账号 ----------
       # 明文密码在容器启动时用 bcrypt 哈希，不会写入磁盘。
       WRS_ADMIN_USER: ${WRS_ADMIN_USER:-admin}
@@ -80,6 +81,7 @@ services:
     volumes:
       - ./certs:/certs      # 自动生成的 CA/证书落在这里，重启后复用（务必保留此目录）
       - ./data:/data        # 主机列表持久化（重启后离线主机仍显示）
+      - wrs-update:/wrs-update  # 网页安装的版本及 Go 构建缓存
       # 可选：沿用旧的 YAML 配置（环境变量仍然优先）
       # - ./nas/config.yaml:/config/config.yaml:ro
       # 可选：把生效配置落盘便于检查（含 bcrypt 哈希），需取消下一行注释并配置 command
@@ -87,10 +89,11 @@ services:
     # 可选：配合 ./config 挂载，把生效配置写到 /config/config.yaml
     # command: ["-write-config", "/config/config.yaml"]
     read_only: true
+    tmpfs:
+      - /tmp:exec,nosuid,nodev
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    # 运行镜像为 scratch（无 shell），健康检查请在宿主机探测 https://<NAS>:8443/healthz
   guacd:
     image: guacamole/guacd:1.6.0
     restart: unless-stopped
@@ -109,3 +112,5 @@ services:
       - /run/wrs-empty-trust:ro,noexec,nosuid,nodev
 networks:
   desktop: {}
+volumes:
+  wrs-update: {}
