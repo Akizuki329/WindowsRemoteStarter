@@ -68,7 +68,18 @@ cmake --build build/out --config Release
 
 ## 3. 分发
 
-把下面 **6 个文件**打包（zip / 或上传 Gitea Release）：
+分发包由打包脚本生成。在仓库根目录运行，不带版本参数（版本号自动读取仓库根目录 `__version__`，与 NAS 镜像同源）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
+```
+
+脚本依次完成：
+
+1. 读取 `__version__`，文件缺失、为空或格式不合法时报错退出。
+2. 重新配置并 `--clean-first` 构建 `WRSHostService`、`WRSHostManager`、`WRSProvider`（等同 §2.3）。
+3. 校验三个二进制的签名有效，且签名证书与 `wrs-codesign.cer` 一致，不通过则报错退出。
+4. 把下面 **6 个文件**打进 `dist/WRS-windows-v<版本>.zip`（包内顶层目录 `WRS-windows/`），并输出 zip 的 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
 
 ```
 WRSHostService.exe
@@ -79,15 +90,17 @@ libssl-3-x64.dll
 wrs-codesign.cer
 ```
 
+`dist/` 不入库。没有签名证书的机器可加 `-AllowUnsigned` 试打包（未签名的二进制只告警）；这样的包不要发布。
+
 > 自签签名只对「安装了 `wrs-codesign.cer` 的机器」受信任。目标机在「注册服务」时会把 `.cer` 自动导入本机信任，所以整包分发即可，无需人工装证书。若未来要公开发布，请改用公共 CA 的代码签名证书。
 
 ### 3.1 发布到 GitHub Release（供「检查更新」自动下载）
 
-版本以 NAS 为准，发布顺序如下：
+版本以 NAS 为准。版本号只在 `__version__` 一处维护，NAS 镜像、Windows 二进制和 zip 文件名都从它读取。发布顺序如下：
 
-1. 修改仓库根目录 `__version__`（如 `V1.3`），提交。
-2. 用该提交构建 Windows 端（§2.3），把上面 6 个文件打成 zip（建议命名 `WRS-Windows-V1.3.zip`）。
-3. 在 GitHub 仓库 `Akizuki329/WindowsRemoteStarter` 新建 Release：**tag 与 `__version__` 相同**（`V1.3`），zip 作为附件上传。
+1. 修改仓库根目录 `__version__`（如 `V1.4`），提交。
+2. 在该提交上运行 `windows\scripts\package.ps1`（§3），得到 `dist/WRS-windows-v1.4.zip`。
+3. 在 GitHub 仓库 `Akizuki329/WindowsRemoteStarter` 新建 Release：**tag 与 `__version__` 相同**（`V1.4`），把该 zip 作为附件上传。
 4. NAS 侧重新 `docker compose up -d --build`（手动更新）。
 
 「检查更新」只认 `releases/latest`，附件优先选 `.zip`（其次 `.exe/.msi/.7z`；`.sha256/.txt` 等不会被下载），请保证最新 Release 带 Windows 包。
@@ -125,7 +138,7 @@ wrs-codesign.cer
 
 ### 4.2 安装步骤
 
-1. 把 6 个分发文件拷到目标机**同一个目录**（例如 `C:\WRS\`）
+1. 把分发 zip 解压，6 个文件放到目标机**同一个目录**（例如 `C:\WRS\`）
 2. 以**管理员**运行 `WRSHostManager.exe`
 3. 填写配置：
    - **NAS 地址**：管理端口，如 `https://192.168.1.220:8443`

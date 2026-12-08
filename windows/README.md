@@ -45,6 +45,10 @@ windows/
 │   ├── filter.h             # ICredentialProviderFilter（最小放行）
 │   ├── pipe_client.h/.cpp   # 管道客户端 + DPAPI 解密
 │   └── WRSProvider.def      # 导出
+├── scripts/
+│   ├── package.ps1          # 构建 + 验签 + 打分发 zip（版本取自 <repo>/__version__）
+│   ├── sign.ps1             # 代码签名证书生成与签名
+│   └── cleanup.ps1          # 完全清理（模拟全新环境）
 └── gui/
     ├── main.cpp             # Win32 对话框与交互/线程
     ├── manager.h/.cpp       # Windows 服务管理
@@ -69,6 +73,8 @@ cmake --build build/out --config Release
 - `build/out/Release/WRSHostService.exe`（服务）
 - `build/out/Release/WRSProvider.dll`（凭据提供程序）
 - `build/out/Release/libcrypto-3-x64.dll`（OpenSSL 运行时，服务/GUI/demo 依赖，CP 不依赖）
+
+打分发包：在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1`，不带版本参数。脚本自动读取 `__version__`，重新构建、校验签名并生成 `dist/WRS-windows-v<版本>.zip`，说明见根 `README.md`「打包 Windows 分发包」。
 
 ## 物理网卡与证书注册
 

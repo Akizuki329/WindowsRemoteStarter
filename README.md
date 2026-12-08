@@ -53,7 +53,7 @@ docker compose up -d --build
 - **版本号**：仓库根目录 `__version__` 保存发布版本（如 `V1.3`），构建时自动拼上当前提交短哈希，得到完整版本号 `V1.3-20f3c58`。NAS 镜像（`docker compose up -d --build`）与 Windows 端（CMake 构建）都从这两处自动取值，无需手改代码。
 - **以 NAS 为准**：NAS 侧手动更新（改 `__version__` → 提交 → 重新 `docker compose up -d --build`）。`GET /api/v1/version` 和网页页头都会显示 NAS 版本。
 - **Windows 端自动更新**：管理工具启动时自动核对 NAS 版本（只比较 `V1.x` 部分，忽略提交哈希），不一致就在标题栏提示；点「立即更新」后自动下载 GitHub 最新 Release 的 zip、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
-- **发布 Windows 包**：发布版本改为 `V1.x` 后，在 GitHub 以同名 tag 建 Release，并把 `windows/build/out/Release/` 的 6 个分发文件打成 zip 作为附件上传（详见 `docs/windows-build-deploy.md` §3）。
+- **发布 Windows 包**：发布版本改为 `V1.x` 并提交后，运行 `windows\scripts\package.ps1` 生成 `dist/WRS-windows-v1.x.zip`（见下文「打包 Windows 分发包」），在 GitHub 以同名 tag（`V1.x`）建 Release 并把该 zip 作为附件上传。
 
 ### 端口规划（v0.3 起）
 
@@ -149,19 +149,36 @@ docker compose down && docker compose up -d
 
 > 完整说明见 [`docs/windows-build-deploy.md`](docs/windows-build-deploy.md)（编译、签名、分发、全新环境部署、验收清单）。
 
-开发机构建：
+#### 打包 Windows 分发包（开发机）
+
+一次性准备：生成代码签名证书（管理员 PowerShell）。
 
 ```powershell
-# 一次性：生成代码签名证书（管理员）
 cd windows
 powershell -ExecutionPolicy Bypass -File scripts\sign.ps1 -Setup
-
-# 构建（自动签名 + 复制 .cer/DLL）
-cmake -S . -B build/out -G "Visual Studio 17 2022" -A x64
-cmake --build build/out --config Release
 ```
 
-目标机部署（把 `build\out\Release\` 里 6 个分发文件拷到目标机，然后）：
+之后每次打包只有一条命令，在仓库根目录运行，**不带任何版本参数**：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
+```
+
+版本号与 NAS 镜像一样自动读取仓库根目录的 `__version__`，脚本没有版本参数。它会依次：
+
+1. 读取 `__version__`，文件缺失、为空或格式不合法时报错退出。
+2. 重新配置并干净构建 `WRSHostService.exe`、`WRSHostManager.exe`、`WRSProvider.dll`（构建时自动签名，二进制内嵌的版本号来自同一个 `__version__`）。
+3. 校验三个二进制的签名有效且与 `wrs-codesign.cer` 一致，不通过则报错退出。
+4. 把 6 个分发文件（上述三个二进制 + `libcrypto-3-x64.dll`、`libssl-3-x64.dll`、`wrs-codesign.cer`）打成 `dist/WRS-windows-v<版本>.zip`，并输出 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
+
+`dist/` 不入库。发布时把这个 zip 上传到与 `__version__` 同名 tag 的 GitHub Release，Windows 端「立即更新」下载的就是它。
+
+> 只想本地编译调试、不出包时，直接用 CMake：`cmake -S windows -B windows/build/out -G "Visual Studio 17 2022" -A x64`，再 `cmake --build windows/build/out --config Release`，产物在 `windows/build/out/Release/`。
+> 没有签名证书的机器可加 `-AllowUnsigned` 试打包（未签名的二进制只告警）；这样的包不要发布，Win11 会拒绝加载未签名的凭据提供程序。
+
+#### 目标机部署
+
+把 `dist/WRS-windows-v<版本>.zip` 解压到目标机同一个目录（例如 `C:\WRS\`），然后：
 
 1. 以管理员运行 `WRSHostManager.exe`
 2. 填 **NAS 地址**（`https://<NAS_IP>:8443`）、**NAS 主机端口**（8444）、**本机监听端口**（15888）。
