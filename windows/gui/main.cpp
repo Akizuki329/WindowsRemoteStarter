@@ -336,12 +336,12 @@ void ShowVersionState(HWND hwnd, const wrs::updater::NasCheck& nas) {
     std::wstring status, title = g_titleBase, button = L"检查更新";
     if (!nas.ok) {
         status = L"版本 " + local + L"，NAS 版本核对失败：" + wrs::Utf8ToWide(nas.error);
-    } else if (nas.sameRelease) {
+    } else if (nas.sameVersion) {
         status = L"版本 " + local + L"，与 NAS 一致";
     } else {
         const std::wstring remote = wrs::Utf8ToWide(nas.nasVersion);
         status = L"版本 " + local + L"，NAS 为 " + remote + L"，请更新";
-        title += L" — 发现新版本 " + wrs::Utf8ToWide(wrs::version::ReleaseOf(nas.nasVersion));
+        title += L" — 发现新版本 " + remote;
         button = L"立即更新";
     }
     SetDlgItemTextW(hwnd, IDC_UPDATE_STATUS, status.c_str());
@@ -366,7 +366,7 @@ void StartVersionCheck(HWND hwnd, const std::string& nasUrl, CheckMode mode) {
         auto* out = new UpdateOutcome;
         out->mode = mode;
         out->nas = wrs::updater::CheckNas(nasUrl);
-        if (mode == CheckMode::Update && out->nas.ok && !out->nas.sameRelease) {
+        if (mode == CheckMode::Update && out->nas.ok && !out->nas.sameVersion) {
             PostLog(hwnd, L"NAS 版本 " + wrs::Utf8ToWide(out->nas.nasVersion) +
                               L" 与本机不一致，正在查询 GitHub 最新发布…");
             out->release = wrs::updater::FetchLatestRelease();
@@ -449,7 +449,7 @@ void OnUpdateChecked(HWND hwnd, std::unique_ptr<UpdateOutcome> out) {
     const auto& rel = out->release;
     ShowVersionState(hwnd, nas);
     if (out->mode == CheckMode::Startup) {
-        if (nas.ok && !nas.sameRelease)
+        if (nas.ok && !nas.sameVersion)
             AppendLog(hwnd, L"发现新版本：NAS 为 " + wrs::Utf8ToWide(nas.nasVersion) + L"，本机 " +
                                 wrs::Utf8ToWide(nas.localVersion) + L"。点击右上角「立即更新」。");
         SetUpdateBusy(hwnd, false);
@@ -463,7 +463,7 @@ void OnUpdateChecked(HWND hwnd, std::unique_ptr<UpdateOutcome> out) {
         SetUpdateBusy(hwnd, false);
         return;
     }
-    if (nas.sameRelease) {
+    if (nas.sameVersion) {
         AppendLog(hwnd, L"版本一致（本机 " + local + L"，NAS " + remote + L"），无需更新。");
         SetUpdateBusy(hwnd, false);
         return;
@@ -482,7 +482,8 @@ void OnUpdateChecked(HWND hwnd, std::unique_ptr<UpdateOutcome> out) {
     AppendLog(hwnd, L"GitHub 最新发布 " + tag +
                         (rel.assetName.empty() ? std::wstring(L"（没有安装包附件）")
                                                : L"：" + wrs::Utf8ToWide(rel.assetName) + L"（" + FormatSize(rel.assetSize) + L"）"));
-    if (wrs::version::SameRelease(rel.tag, nas.localVersion)) {
+    if (wrs::version::SameRelease(rel.tag, nas.localVersion) &&
+        !wrs::version::SameRelease(rel.tag, nas.nasVersion)) {
         MessageBoxW(hwnd, (summary + L"GitHub 最新发布仍是 " + tag +
                            L"，与本机相同：与 NAS 对应的 Windows 包尚未发布到 GitHub。\n请发布后再更新。").c_str(),
                     L"更新", MB_ICONINFORMATION);

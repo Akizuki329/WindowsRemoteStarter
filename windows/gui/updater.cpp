@@ -141,7 +141,7 @@ NasCheck CheckNas(const std::string& nasUrl) {
     c.localVersion = version::Full();
     if (!http::NasVersion(nasUrl, c.nasVersion, c.error)) return c;
     c.ok = true;
-    c.sameRelease = version::SameRelease(c.localVersion, c.nasVersion);
+    c.sameVersion = (c.localVersion == c.nasVersion);
     return c;
 }
 

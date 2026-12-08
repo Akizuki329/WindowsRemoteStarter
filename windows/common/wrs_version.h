@@ -14,8 +14,7 @@ std::string Full();      // "V1.3-20f3c58" (or "V1.3" without commit)
 // Release part of a full version string: "V1.3-20f3c58" -> "V1.3".
 std::string ReleaseOf(const std::string& full);
 
-// Upgrade decisions compare releases only: the same release built from different
-// commits (NAS rebuilt after a docs change, say) must not trigger an update.
+// Compare a GitHub release tag with the release part of a build version.
 bool SameRelease(const std::string& a, const std::string& b);
 
 } // namespace wrs::version

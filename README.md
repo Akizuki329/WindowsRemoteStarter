@@ -52,7 +52,7 @@ docker compose up -d --build
 
 - **版本号**：仓库根目录 `__version__` 保存发布版本（如 `V1.3`），构建时自动拼上当前提交短哈希，得到完整版本号 `V1.3-20f3c58`。NAS 镜像（`docker compose up -d --build`）与 Windows 端（CMake 构建）都从这两处自动取值，无需手改代码。
 - **以 NAS 为准**：NAS 侧手动更新（改 `__version__` → 提交 → 重新 `docker compose up -d --build`）。`GET /api/v1/version` 和网页页头都会显示 NAS 版本。
-- **Windows 端自动更新**：管理工具启动时自动核对 NAS 版本（只比较 `V1.x` 部分，忽略提交哈希），不一致就在标题栏提示；点「立即更新」后自动下载 GitHub 最新 Release 的 zip、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
+- **Windows 端自动更新**：管理工具启动时自动核对 NAS 版本（比较完整版本号，包括提交哈希），不一致就在标题栏提示；点「立即更新」后自动下载 GitHub 最新 Release 的 zip、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
 - **发布 Windows 包**：发布版本改为 `V1.x` 并提交后，运行 `windows\scripts\package.ps1` 生成 `dist/WRS-windows-v1.x.zip`（见下文「打包 Windows 分发包」），在 GitHub 以同名 tag（`V1.x`）建 Release 并把该 zip 作为附件上传。
 
 ### 端口规划（v0.3 起）

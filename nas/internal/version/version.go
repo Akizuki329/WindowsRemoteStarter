@@ -22,7 +22,6 @@ func String() string {
 }
 
 // ReleaseOf 从完整版本号中取出发布版本（去掉 "-短哈希" 后缀）。
-// 升级判定只比较发布版本：同一发布版本从不同提交构建的 NAS 与 Windows 端视为一致。
 func ReleaseOf(full string) string {
 	if i := strings.IndexByte(full, '-'); i >= 0 {
 		return full[:i]

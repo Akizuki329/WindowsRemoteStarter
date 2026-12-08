@@ -14,7 +14,7 @@ struct NasCheck {
     std::string error;
     std::string localVersion;        // e.g. "V1.4-ab12cd3"
     std::string nasVersion;          // e.g. "V1.5-20f3c58"
-    bool        sameRelease = false; // V1.x parts match (commit suffix ignored)
+    bool        sameVersion = false; // Full versions match, including the commit suffix
 };
 NasCheck CheckNas(const std::string& nasUrl);
 
