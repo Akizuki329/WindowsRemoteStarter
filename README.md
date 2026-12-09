@@ -51,6 +51,8 @@
 - **版本号**：仓库根目录 `__version__` 保存发布版本（如 `V1.3`），构建时自动拼上当前提交短哈希，得到完整版本号 `V1.3-20f3c58`。NAS 程序与 Windows 端（CMake 构建）都从这两处自动取值，无需手改代码。
 - **NAS 一键更新**：登录管理页，点击页头「一键更新」。服务会从配置的 Git 分支拉取最新提交，重新构建 NAS 程序，切换后检查新版本是否已开始提供服务。拉取或构建失败时旧版本继续运行，新版本启动失败时恢复旧版本。切换会短暂中断网页和正在进行的远程桌面会话。成功安装的版本保存在 `wrs-update` Docker 卷，容器重建后仍会使用它。详细失败原因可运行 `docker compose logs wrs-nas` 查看。
 - **容器本身的更新**：Dockerfile、基础镜像、启动脚本和 Compose 配置有变更时，在容器管理器中应用新版 Compose 配置并重新部署。网页一键更新负责 NAS 程序及其网页资源。`GET /api/v1/version` 和网页页头会显示当前运行版本。
+- **从网页更新 Windows 客户端**：首次需要管理员在 Windows 上将支持此功能的完整签名发布包安装到 `C:\Program Files\WRS`，从该目录运行管理工具、注册并启动服务。已有服务若注册在其他目录，请先从旧管理工具卸载服务，再从新目录注册。NAS 也需要升级到带有主机更新按钮的版本。
+  之后主机开机联网、WRS 服务启动即可。在 NAS 管理页找到目标主机，点击「更新 Windows 客户端」→「开始更新」。**无需登录 Windows、打开管理工具或确认 UAC**。页面会显示更新结果和运行版本，重新打开页面后可点击同一按钮查询。服务账户需能访问 GitHub 正式 Release；网页更新使用随包签名的 PowerShell 脚本，发布包须包含与本机发布者匹配的签名清单。更新期间 WRS 服务短暂停止，已加载的凭据提供程序会在 Windows 下次加载它时使用新版本。
 - **Windows 端自动更新**：管理工具启动时自动核对 NAS 版本（比较完整版本号，包括提交哈希），不一致就在标题栏提示；点「立即更新」后自动下载 GitHub 最新 Release 的 zip、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
 - **发布 Windows 包**：发布版本改为 `V1.x` 并提交后，运行 `windows\scripts\package.ps1` 生成 `dist/WRS-windows-v1.x.zip`（见下文「打包 Windows 分发包」），在 GitHub 以同名 tag（`V1.x`）建 Release 并把该 zip 作为附件上传。
 
@@ -157,7 +159,7 @@ powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
 1. 读取 `__version__`，文件缺失、为空或格式不合法时报错退出。
 2. 重新配置并干净构建 `WRSHostService.exe`、`WRSHostManager.exe`、`WRSProvider.dll`（构建时自动签名，二进制内嵌的版本号来自同一个 `__version__`）。
 3. 校验三个二进制的签名有效且与 `wrs-codesign.cer` 一致，不通过则报错退出。
-4. 把 6 个分发文件（上述三个二进制 + `libcrypto-3-x64.dll`、`libssl-3-x64.dll`、`wrs-codesign.cer`）打成 `dist/WRS-windows-v<版本>.zip`，并输出 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
+4. 签署更新脚本 `Update-WRS.ps1` 和包含各文件 SHA-256 的清单 `WRS-release.psd1`，与三个二进制、两个 OpenSSL DLL 和发布者证书一起打成 `dist/WRS-windows-v<版本>.zip`，并输出 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
 
 `dist/` 不入库。发布时把这个 zip 上传到与 `__version__` 同名 tag 的 GitHub Release，Windows 端「立即更新」下载的就是它。
 
@@ -166,7 +168,7 @@ powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
 
 #### 目标机部署
 
-把 `dist/WRS-windows-v<版本>.zip` 解压到目标机同一个目录（例如 `C:\WRS\`），然后：
+把 `dist/WRS-windows-v<版本>.zip` 解压到目标机同一个目录（启用网页更新时使用 `C:\Program Files\WRS`），然后：
 
 1. 以管理员运行 `WRSHostManager.exe`
 2. 填 **NAS 地址**（`https://<NAS_IP>:8443`）、**NAS 主机端口**（8444）、**本机监听端口**（15888）。

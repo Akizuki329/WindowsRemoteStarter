@@ -64,6 +64,7 @@ add_executable(WRSHostService
   service/rdp_identity.cpp
   service/wrs_service.cpp
   service/listener.cpp
+  service/host_update.cpp
   service/pipe_server.cpp
 )
 target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32 wbemuuid)

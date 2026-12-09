@@ -273,6 +273,7 @@ function renderHosts(hosts) {
       <div class="host-actions">
         <a class="btn" data-desktop hidden href="/desktop.html?mac=${encodeURIComponent(h.mac)}">远程桌面</a>
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
+        <button class="btn" data-host-update>更新 Windows 客户端</button>
         <button class="btn" data-hooks="${escapeHtml(h.mac)}">Hook 脚本</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
         <button class="btn" data-stop="${escapeHtml(h.mac)}" title="让主机上的 WRS 服务整体退出（正常停止，不会自动重启）">⏹ 急停</button>
@@ -280,6 +281,7 @@ function renderHosts(hosts) {
         <button class="btn btn-danger" data-del="${escapeHtml(h.mac)}">删除</button>
         <span class="action-result"></span>
       </div>
+      <div class="muted" data-update-status role="status"></div>
       <form class="login-form" data-login="${escapeHtml(h.mac)}">
         <input class="login-user" placeholder="用户名" autocomplete="username">
         <input class="login-pass" type="password" placeholder="密码" autocomplete="current-password">
@@ -310,6 +312,9 @@ function renderHosts(hosts) {
 function bindEvents() {
   hostsEl.querySelectorAll('[data-wake]').forEach(btn => {
     btn.onclick = () => wakeHost(btn.getAttribute('data-wake'), btn);
+  });
+  hostsEl.querySelectorAll('[data-host-update]').forEach(btn => {
+    btn.onclick = () => hostUpdate(btn);
   });
   hostsEl.querySelectorAll('[data-hooks]').forEach(btn => {
     btn.onclick = async () => {
@@ -362,6 +367,56 @@ function bindEvents() {
 }
 
 // ==================== 动作 ====================
+async function hostUpdate(btn) {
+  const card = btn.closest('.host-card');
+  const status = card.querySelector('[data-update-status]');
+  const url = '/api/v1/hosts/' + encodeURIComponent(card.dataset.mac) + '/update';
+  const labels = { idle: '可检查更新', running: '更新中…', updated: '更新成功',
+    current: '已是最新发布版', failed: '上次更新失败', disabled: '尚未启用网页更新' };
+  function display(data) {
+    status.textContent = [data.version, labels[data.state], data.message].filter(Boolean).join(' · ');
+  }
+  async function monitor() {
+    btn.disabled = true;
+    try {
+      for (let i = 0; i < 180 && card.isConnected && getAuth(); i++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        try {
+          const data = await api(url, {cache: 'no-store'});
+          display(data);
+          if (data.state !== 'running') return;
+        } catch (e) {
+          status.textContent = '等待 Windows 服务重新连接…';
+        }
+      }
+      status.textContent = '暂未取得最终结果，可再次点击查询。';
+    } finally { btn.disabled = false; }
+  }
+  btn.disabled = true;
+  try {
+    const data = await api(url, {cache: 'no-store'});
+    display(data);
+    if (data.state === 'running') return await monitor();
+    if (data.state === 'disabled') return;
+    showModal({
+      title: '更新 Windows 客户端',
+      bodyHTML: '在 ' + escapeHtml(card.querySelector('strong').textContent) +
+        ' 上安装最新正式发布版。Windows 服务会短暂重启，无需登录桌面。',
+      confirmText: '开始更新', danger: false,
+      onConfirm: async () => {
+        btn.disabled = true;
+        try {
+          const result = await api(url, {method: 'POST', headers: {'X-WRS-Update': '1'}});
+          display(result);
+          if (result.state === 'running') await monitor();
+        } catch (e) { status.textContent = e.message; }
+        finally { btn.disabled = false; }
+      },
+    });
+  } catch (e) { status.textContent = e.message; }
+  finally { btn.disabled = false; }
+}
+
 async function wakeHost(mac, btn) {
   const result = btn.parentElement.querySelector('.action-result');
   btn.disabled = true;

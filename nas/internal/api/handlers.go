@@ -103,6 +103,37 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleHostUpdate(w http.ResponseWriter, r *http.Request) {
+	start := r.Method == http.MethodPost
+	if start && r.Header.Get("X-WRS-Update") != "1" {
+		writeErr(w, http.StatusForbidden, codeBadParam, "需要更新请求头")
+		return
+	}
+	s.identityMu.RLock()
+	defer s.identityMu.RUnlock()
+	mac := config.NormalizeMAC(r.PathValue("mac"))
+	host := s.reg.Get(mac)
+	if host == nil {
+		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	client := s.pusher.ForHost(mac, host.IdentityKey())
+	for _, addr := range host.ListenAddrs() {
+		if err := client.Ping(addr); err != nil {
+			continue
+		}
+		result, err := client.HostUpdate(addr, start)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, codePushFailed, "请确认 Windows 服务支持网页更新："+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	writeErr(w, http.StatusServiceUnavailable, codeHostOffline, "无法连接 Windows 服务")
+}
+
 func (s *Server) handleHooks(w http.ResponseWriter, r *http.Request) {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()

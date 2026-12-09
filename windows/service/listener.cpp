@@ -2,6 +2,7 @@
 // Accepts NAS connections on <listen_port>, requires a client certificate signed
 // by our private CA, and routes POST /api/v1/{password,shutdown,ping}.
 #include "listener.h"
+#include "host_update.h"
 #include "wrs_hook.h"
 #include <mutex>
 #include <memory>
@@ -264,7 +265,11 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
 
         bool listHooks = firstLine == "POST /api/v1/hooks HTTP/1.1";
         bool runHook = firstLine == "POST /api/v1/hooks/run HTTP/1.1";
-        if (listHooks || runHook) {
+        bool startUpdate = firstLine == "POST /api/v1/update/start HTTP/1.1";
+        if (startUpdate || firstLine == "POST /api/v1/update/status HTTP/1.1") {
+            responseBody = HostUpdate(startUpdate);
+            statusCode = 200;
+        } else if (listHooks || runHook) {
             std::lock_guard<std::mutex> guard(hookMutex);
             Config config;
             json::Value input;

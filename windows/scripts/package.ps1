@@ -28,9 +28,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows Release build failed.' }
 $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
     (Join-Path $release 'wrs-codesign.cer')
 )
+$unsignedBuild = $false
 foreach ($name in $programs) {
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $release $name)
     if ($AllowUnsigned -and $signature.Status -eq 'NotSigned') {
+        $unsignedBuild = $true
         Write-Warning "$name is unsigned."
         continue
     }
@@ -38,6 +40,31 @@ foreach ($name in $programs) {
         throw "Signature verification failed for $name ($($signature.Status)). Check the signing certificate."
     }
 }
+
+# The signed manifest covers the OpenSSL runtime DLLs as well as WRS code.
+$worker = Join-Path $release 'Update-WRS.ps1'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Update-WRS.ps1') -Destination $worker -Force
+$signer = Get-Item ("Cert:\CurrentUser\My\" + $cert.Thumbprint) -ErrorAction SilentlyContinue
+function Sign-UpdateFile($path) {
+    if ($unsignedBuild) { return }
+    if ($signer) {
+        $sig = Set-AuthenticodeSignature -LiteralPath $path -Certificate $signer -HashAlgorithm SHA256
+        if ($sig.Status -ne 'Valid') { throw "Failed to sign $path ($($sig.Status))." }
+    } elseif (!$AllowUnsigned) {
+        throw 'Release signing key unavailable.'
+    }
+}
+Sign-UpdateFile $worker
+$payload = $programs + @('libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'Update-WRS.ps1')
+$lines = foreach ($name in $payload) {
+    $hash = (Get-FileHash -LiteralPath (Join-Path $release $name) -Algorithm SHA256).Hash
+    "    '$name' = '$hash'"
+}
+$manifest = Join-Path $release 'WRS-release.psd1'
+@("@{", "Version = '$Version'", 'Hashes = @{') + $lines + @('}', '}') |
+    Set-Content -LiteralPath $manifest -Encoding UTF8
+Sign-UpdateFile $manifest
+$files += @('Update-WRS.ps1', 'WRS-release.psd1')
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 New-Item -ItemType Directory -Force -Path $dist | Out-Null

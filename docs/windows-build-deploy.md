@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
 1. 读取 `__version__`，文件缺失、为空或格式不合法时报错退出。
 2. 重新配置并 `--clean-first` 构建 `WRSHostService`、`WRSHostManager`、`WRSProvider`（等同 §2.3）。
 3. 校验三个二进制的签名有效，且签名证书与 `wrs-codesign.cer` 一致，不通过则报错退出。
-4. 把下面 **6 个文件**打进 `dist/WRS-windows-v<版本>.zip`（包内顶层目录 `WRS-windows/`），并输出 zip 的 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
+4. 签署更新脚本和 SHA-256 清单，把下面 **8 个文件**打进 `dist/WRS-windows-v<版本>.zip`（包内顶层目录 `WRS-windows/`），并输出 zip 的 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
 
 ```
 WRSHostService.exe
@@ -88,6 +88,8 @@ WRSProvider.dll
 libcrypto-3-x64.dll
 libssl-3-x64.dll
 wrs-codesign.cer
+Update-WRS.ps1
+WRS-release.psd1
 ```
 
 `dist/` 不入库。没有签名证书的机器可加 `-AllowUnsigned` 试打包（未签名的二进制只告警）；这样的包不要发布。
@@ -138,7 +140,7 @@ wrs-codesign.cer
 
 ### 4.2 安装步骤
 
-1. 把分发 zip 解压，6 个文件放到目标机**同一个目录**（例如 `C:\WRS\`）
+1. 把分发 zip 解压，将包内所有文件放到目标机**同一个目录**。使用网页更新时，该目录为 `C:\Program Files\WRS`
 2. 以**管理员**运行 `WRSHostManager.exe`
 3. 填写配置：
    - **NAS 地址**：管理端口，如 `https://192.168.1.220:8443`

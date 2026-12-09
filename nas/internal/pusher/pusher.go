@@ -212,6 +212,29 @@ func (c *Client) Hooks(addr, name string) (*HookResult, error) {
 	return &result, nil
 }
 
+type HostUpdateStatus struct {
+	State   string `json:"state"`
+	Version string `json:"version"`
+	Message string `json:"message"`
+}
+
+func (c *Client) HostUpdate(addr string, start bool) (*HostUpdateStatus, error) {
+	path := "/api/v1/update/status"
+	if start {
+		path = "/api/v1/update/start"
+	}
+	resp, err := c.post(addr, path, []byte("{}"))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var status HostUpdateStatus
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
 // Probe also returns the Windows session state reported by newer hosts.
 func (c *Client) Probe(addr string) (string, error) {
 	resp, err := c.post(addr, "/api/v1/ping", []byte(`{"ts":0}`))

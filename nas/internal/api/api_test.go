@@ -390,7 +390,7 @@ func TestHeartbeatFlow(t *testing.T) {
 	}
 }
 
-func TestWindowsProbeAndHooks(t *testing.T) {
+func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()
 	defer env.host.Close()
@@ -399,6 +399,12 @@ func TestWindowsProbeAndHooks(t *testing.T) {
 	states := make(chan string, 1)
 	host := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/update/status":
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": "idle", "version": "V1.4-test"})
+			return
+		case "/api/v1/update/start":
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": "running", "version": "V1.4-test"})
+			return
 		case "/api/v1/hooks":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "hooks": []string{"backup.ps1"}, "hook_status": map[string]any{"backup.ps1": map[string]any{"state": "failed", "exit_code": 17}}})
 			return
@@ -440,6 +446,31 @@ func TestWindowsProbeAndHooks(t *testing.T) {
 	resp, raw := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("register = %d: %s", resp.StatusCode, raw)
+	}
+
+	updateURL := env.front.URL + "/api/v1/hosts/" + testMAC + "/update"
+	resp, raw = doReq(t, env.noCert, http.MethodGet, updateURL, "admin", "admin-pass", nil)
+	var status pusher.HostUpdateStatus
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &status) != nil || status.State != "idle" || status.Version != "V1.4-test" {
+		t.Fatalf("query update = %d: %s", resp.StatusCode, raw)
+	}
+	resp, _ = doReq(t, env.noCert, http.MethodPost, updateURL, "admin", "admin-pass", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unmarked update = %d", resp.StatusCode)
+	}
+	req, err := http.NewRequest(http.MethodPost, updateURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-WRS-Update", "1")
+	req.SetBasicAuth("admin", "admin-pass")
+	resp, err = env.noCert.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&status) != nil || status.State != "running" {
+		t.Fatalf("start update = %d, %+v", resp.StatusCode, status)
 	}
 
 	hooksURL := env.front.URL + "/api/v1/hosts/" + testMAC + "/hooks"
