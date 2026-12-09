@@ -26,9 +26,14 @@
 
 ### 1. 部署 NAS（Docker，宿主机无需安装 Go/OpenSSL）
 
-在 NAS 容器管理器中创建 Compose 项目，粘贴仓库的 `docker-compose.yml`，设置 `WRS_ADMIN_PASSWORD`、`WRS_NAS_IP` 后点击部署。首次启动时，容器用镜像自带的 Git 克隆配置分支，并用 Go 编译。容器日志显示克隆和编译进度，服务就绪后可登录管理页。后续重启直接使用卷中的程序。
+在 NAS 容器管理器中创建 Compose 项目，粘贴仓库的 `docker-compose.yml`，设置 `WRS_ADMIN_PASSWORD`、`WRS_NAS_IP` 后点击部署。首次部署会创建本地镜像，随后容器从配置的 Git 分支克隆并编译 NAS 程序。运行 `docker compose logs -f wrs-nas` 可查看编译进度和版本。
 
-已有部署可以在原项目中替换 Compose 配置并重新部署，沿用原项目名、`.env`、`certs/`、`data/` 和 `wrs-update` 卷。使用命令行部署时，在部署目录配置好 `.env` 后运行 `docker compose up -d`。本地开发可用 `docker build -f nas/Dockerfile -t wrs-nas:local .` 构建工作区代码，再用 `WRS_NAS_IMAGE=wrs-nas:local docker compose up -d` 启动。
+- `docker compose up -d` 复用已有镜像和已安装的程序，包括通过网页安装的版本。重启和重建同一镜像的容器也沿用这个版本。
+- `docker compose up -d --build` 创建新镜像。新容器启动时重新克隆 `WRS_SOURCE_REPO` 的 `WRS_SOURCE_REF` 并编译，即使更新卷里已有旧分支或网页安装的程序，也会启用这次构建的版本。
+
+已有部署请在原项目替换 Compose 配置，保留项目名、`.env`、`certs/`、`data/` 和 `wrs-update` 卷。首次切换到此配置时会创建项目镜像并构建一次。
+
+本地开发可用 `docker build -f nas/Dockerfile -t wrs-nas:local .` 构建工作区代码，再用 `WRS_NAS_IMAGE=wrs-nas:local docker compose up -d` 启动。
 
 `docker-compose.yml` 中可直接填写的环境变量：
 

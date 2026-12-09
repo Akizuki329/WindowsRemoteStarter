@@ -82,7 +82,7 @@ go run ./cmd/server -config config.yaml
 
 ## Docker 部署
 
-将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。也可直接在 NAS 容器管理器内粘贴 Compose 配置并填写环境变量。首次启动会用基础镜像自带的 Git 克隆配置分支并编译，普通重启复用卷中的程序。宿主机无需安装 Git。
+将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。也可直接在 NAS 容器管理器内粘贴 Compose 配置并填写环境变量。首次启动会用基础镜像自带的 Git 克隆配置分支并编译，后续普通启动复用已安装版本。执行 `docker compose up -d --build` 会创建新镜像，由新容器重新克隆配置分支并编译。宿主机无需安装 Git。
 
 ```bash
 cp .env.example .env                  # 填写 WRS_ADMIN_PASSWORD 与 WRS_NAS_IP

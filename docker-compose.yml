@@ -1,34 +1,48 @@
-# 在 NAS 容器管理器中部署此 Compose，填写管理员密码和 NAS 地址。
-# 首次启动使用镜像自带的 Git 和 Go。构建进度见 wrs-nas 容器日志。
+# 可单独部署此 Compose。构建时从配置分支生成 NAS 镜像。
 services:
   wrs-nas:
-    image: "${WRS_NAS_IMAGE:-golang:1.26-bookworm}"
+    image: "${WRS_NAS_IMAGE:-wrs-nas:compose}"
+    pull_policy: never
+    build:
+      context: .
+      no_cache: true
+      dockerfile_inline: |
+        FROM golang:1.26-bookworm
+        RUN cat /proc/sys/kernel/random/uuid > /wrs-build-id
     entrypoint:
       - /bin/sh
       - -ec
       - |
-        # Keep the initial program and supervisor across container restarts.
-        bundle=/wrs-update/bootstrap
+        # The marker changes only on image build. Compile in the container so
+        # Git can use the NAS host-network proxy, including on older builders.
+        state=/wrs-update
+        bundle=$$state/bootstrap
         if [ -x /opt/wrs/wrs-nas ]; then
           bundle=/opt/wrs
-        elif [ ! -x "$$bundle/wrs-nas" ]; then
+        elif [ ! -x "$$bundle/wrs-nas" ] || ! cmp -s /wrs-build-id "$$state/build-id"; then
           (
+            set -eu
             umask 077
             unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
-            export GOPATH=/wrs-update/go GOCACHE=/wrs-update/go-cache HOME=/tmp
-            stage=/wrs-update/bootstrap.tmp
-            mkdir -p "$$stage"
-            # git clone needs an empty destination after an interrupted build.
-            rm -rf "$$stage/source"
-            echo "Cloning WRS from configured Git branch..."
+            export GOPATH=$$state/go GOCACHE=$$state/go-cache HOME=/tmp
+            stage=$$(mktemp -d "$$state/build.XXXXXX")
+            trap 'rm -rf -- "$$stage"' EXIT
+            echo "Building WRS from $$WRS_SOURCE_REF"
             GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https timeout -k 10 180 \
               git -c http.proxy="$$WRS_UPDATE_PROXY" clone --depth=1 --single-branch \
               --branch "$$WRS_SOURCE_REF" -- "$$WRS_SOURCE_REPO" "$$stage/source"
             sh "$$stage/source/nas/docker/build.sh" "$$stage/source" "$$stage/wrs-nas"
-            cp "$$stage/source/nas/docker/build.sh" "$$stage/source/nas/docker/entrypoint.sh" "$$stage/"
-            chmod 700 "$$stage/build.sh" "$$stage/entrypoint.sh"
-            rm -rf "$$stage/source"
-            mv "$$stage" "$$bundle"
+            mkdir -p "$$bundle"
+            for name in build.sh entrypoint.sh; do
+              cp "$$stage/source/nas/docker/$$name" "$$stage/$$name"
+              chmod 700 "$$stage/$$name"
+              mv -f "$$stage/$$name" "$$bundle/$$name"
+            done
+            ln "$$stage/wrs-nas" "$$stage/active"
+            mv -f "$$stage/wrs-nas" "$$bundle/wrs-nas"
+            mv -f "$$stage/active" "$$state/wrs-nas"
+            cp /wrs-build-id "$$stage/build-id"
+            mv -f "$$stage/build-id" "$$state/build-id"
           )
         fi
         for name in wrs-nas build.sh entrypoint.sh; do
