@@ -1,48 +1,41 @@
-# WRS NAS 服务（Docker）
-#
-# 启动步骤：
-#   1. cp .env.example .env    # 填管理员密码与 NAS 局域网 IP（也可直接改下面的 environment）
-#   2. docker compose up -d --build  # Git 在构建容器里安装和运行
-#
-# 首次启动会自动生成私有 CA 与 NAS 服务器证书（写入 ./certs），
-# 并直接根据环境变量生成运行配置：宿主机不需要安装 Go，也不需要手工准备 config.yaml。
-#
-# 国内网络环境拉取基础镜像失败时，任选其一：
-#   a) 给 dockerd 进程配代理（见根 README「国内网络环境的三个坑」）
-#   b) /etc/docker/daemon.json 配置 registry-mirrors（如 https://docker.m.daocloud.io）
-# 构建和网页更新时 Go 依赖走 .env 的 WRS_GOPROXY（默认 goproxy.cn）。
+# 在 NAS 容器管理器中部署此 Compose，填写管理员密码和 NAS 地址。
+# 首次启动使用镜像自带的 Git 和 Go。构建进度见 wrs-nas 容器日志。
 services:
   wrs-nas:
-    build:
-      # 本地上下文无需包含源码。构建容器使用镜像自带的 Git 克隆仓库。
-      context: .
-      no_cache: true
-      args:
-        HTTPS_PROXY: "${WRS_UPDATE_PROXY:-${HTTPS_PROXY:-}}"
-        GOPROXY: "${WRS_GOPROXY:-https://goproxy.cn,direct}"
-        WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
-        WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
-      dockerfile_inline: |
-        FROM golang:1.27-bookworm AS toolchain
-
-        FROM toolchain AS build
-        ARG GOPROXY
-        ARG WRS_SOURCE_REPO
-        ARG WRS_SOURCE_REF
-        RUN --mount=type=cache,target=/go/pkg/mod \
-            --mount=type=cache,target=/root/.cache/go-build \
-            GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
-              git clone --depth=1 --single-branch --branch "$$WRS_SOURCE_REF" -- "$$WRS_SOURCE_REPO" /src \
-            && mkdir /out \
-            && sh /src/nas/docker/build.sh /src /out/wrs-nas
-
-        FROM toolchain
-        COPY --from=build /out/wrs-nas /usr/local/bin/wrs-nas
-        COPY --from=build --chmod=0755 /src/nas/docker/build.sh /src/nas/docker/entrypoint.sh /usr/local/bin/
-        ENV WRS_UPDATE_DIR=/wrs-update/control
-        EXPOSE 8443 8444 9/udp
-        ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-    image: wrs-nas:local
+    image: "${WRS_NAS_IMAGE:-golang:1.26-bookworm}"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        # Keep the initial program and supervisor across container restarts.
+        bundle=/wrs-update/bootstrap
+        if [ -x /opt/wrs/wrs-nas ]; then
+          bundle=/opt/wrs
+        elif [ ! -x "$$bundle/wrs-nas" ]; then
+          (
+            umask 077
+            unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
+            export GOPATH=/wrs-update/go GOCACHE=/wrs-update/go-cache HOME=/tmp
+            stage=/wrs-update/bootstrap.tmp
+            mkdir -p "$$stage"
+            # git clone needs an empty destination after an interrupted build.
+            rm -rf "$$stage/source"
+            echo "Cloning WRS from configured Git branch..."
+            GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https timeout -k 10 180 \
+              git -c http.proxy="$$WRS_UPDATE_PROXY" clone --depth=1 --single-branch \
+              --branch "$$WRS_SOURCE_REF" -- "$$WRS_SOURCE_REPO" "$$stage/source"
+            sh "$$stage/source/nas/docker/build.sh" "$$stage/source" "$$stage/wrs-nas"
+            cp "$$stage/source/nas/docker/build.sh" "$$stage/source/nas/docker/entrypoint.sh" "$$stage/"
+            chmod 700 "$$stage/build.sh" "$$stage/entrypoint.sh"
+            rm -rf "$$stage/source"
+            mv "$$stage" "$$bundle"
+          )
+        fi
+        for name in wrs-nas build.sh entrypoint.sh; do
+          ln -sf "$$bundle/$$name" "/usr/local/bin/$$name"
+        done
+        exec /usr/local/bin/entrypoint.sh "$$@"
+      - wrs-bootstrap
     container_name: wrs-nas
     restart: unless-stopped
     init: true
@@ -50,6 +43,7 @@ services:
     # bridge 模式下容器广播出不了 docker 网桥。端口直接监听宿主（8443/8444/9）。
     network_mode: host
     environment:
+      WRS_UPDATE_DIR: /wrs-update/control
       WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
       WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"
       WRS_UPDATE_PROXY: "${WRS_UPDATE_PROXY:-}"
@@ -113,6 +107,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:exec,nosuid,nodev
+      - /usr/local/bin:nosuid,nodev
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

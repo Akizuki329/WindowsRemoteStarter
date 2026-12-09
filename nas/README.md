@@ -82,20 +82,20 @@ go run ./cmd/server -config config.yaml
 
 ## Docker 部署
 
-将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。Compose 使用内联 Dockerfile，让构建容器用基础镜像自带的 Git 克隆配置分支。宿主机无需安装 Git。
+将项目的 `docker-compose.yml` 和 `.env.example` 保存到 NAS 部署目录。也可直接在 NAS 容器管理器内粘贴 Compose 配置并填写环境变量。首次启动会用基础镜像自带的 Git 克隆配置分支并编译，普通重启复用卷中的程序。宿主机无需安装 Git。
 
 ```bash
 cp .env.example .env                  # 填写 WRS_ADMIN_PASSWORD 与 WRS_NAS_IP
-docker compose up -d --build
+docker compose up -d
 ```
 
-本地开发可用 `docker build -f nas/Dockerfile -t wrs-nas:local .` 构建工作区代码，再用 `docker compose up -d --no-build` 启动。
+本地开发可用 `docker build -f nas/Dockerfile -t wrs-nas:local .` 构建工作区代码，再用 `WRS_NAS_IMAGE=wrs-nas:local docker compose up -d` 启动。
 
 - 首次启动自动生成 `certs/ca.crt`、`ca.key`、`nas.crt`、`nas.key`，并写入 `./certs`（重启复用，请保留）。
 - 已有证书直接放进 `certs/`：本 CA 签发的证书在缺失/过期/SAN 不覆盖时会重新签发；非本 CA 签发的外部证书（如 Let's Encrypt）原样保留，不会覆盖。
 - 用域名访问时可以同时设置 `WRS_NAS_HOST=nas.local`，证书会包含该 DNS SAN。
 - 访问：`https://<NAS_IP>:8443`（自签证书需在浏览器信任 `certs/ca.crt`）。
-- 管理页的「一键更新」从 `WRS_SOURCE_REPO` 的 `WRS_SOURCE_REF` 分支拉取最新提交，默认使用项目 GitHub 仓库的 `main`。容器内构建并替换 NAS 程序，更新结果保存在 `wrs-update` 卷。更新 Dockerfile、基础镜像或容器启动脚本时，需重新构建镜像。
+- 管理页的「一键更新」从 `WRS_SOURCE_REPO` 的 `WRS_SOURCE_REF` 分支拉取最新提交，默认使用项目 GitHub 仓库的 `main`。容器内构建并替换 NAS 程序，更新结果保存在 `wrs-update` 卷。更新 Dockerfile、基础镜像或容器启动脚本时，请应用新版 Compose 配置并重新部署。
 - 需要检查容器实际使用的配置时，给启动参数加上 `-write-config /config/config.yaml` 并挂载可写目录：
   ```yaml
   volumes:
@@ -114,7 +114,7 @@ go test ./...
 
 ### 浏览器远程桌面
 
-默认 `docker compose up -d --build` 会同时启动 WRS 和 guacd。所有已完成公钥登记的主机都会显示「远程桌面」，所有已登录的 WRS 管理员均可发起自己的会话。无需逐台编辑 NAS 配置。
+默认 `docker compose up -d` 会同时启动 WRS 和 guacd。所有已完成公钥登记的主机都会显示「远程桌面」，所有已登录的 WRS 管理员均可发起自己的会话。无需逐台编辑 NAS 配置。
 
 Windows 主机需支持并启用原生远程桌面和 NLA，工作账号须有远程登录权限。使用本版 WRSHostService 后，主机会通过已有 mTLS 报备链路发送本机 RDP 监听器证书的 SHA-256 指纹，NAS 使用主机在该报备中提供的所选网卡私有地址。服务在心跳时检查证书和地址变化，必要时自动重新报备。旧版 Windows 服务请升级一次，已有登记和公钥绑定可继续使用。此前显式配置的主机仍使用其原有地址、指纹和用户限制。
 

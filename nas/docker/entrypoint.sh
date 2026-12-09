@@ -32,17 +32,28 @@ shutdown() {
 build_candidate() (
     export HOME="$stage" GOPATH="$state/go" GOCACHE="$state/go-cache"
     export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
-    if [ -n "${WRS_UPDATE_PROXY:-}" ]; then
-        export HTTPS_PROXY="$WRS_UPDATE_PROXY" https_proxy="$WRS_UPDATE_PROXY"
-    fi
-    timeout -k 10 180 git clone --depth=1 --single-branch \
-        --branch "$WRS_SOURCE_REF" -- "$WRS_SOURCE_REPO" "$stage/source" || return 1
-    commit=$(git -C "$stage/source" rev-parse HEAD) || return 1
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
+    cache=$state/source.git
+    git init --quiet --bare "$cache" || return 2
+    # Fetch into the persistent object store. Only the Git command uses the
+    # forward proxy, and a failed fetch never selects an older FETCH_HEAD.
+    attempt=1
+    until timeout -k 10 120 git --git-dir="$cache" -c http.proxy="${WRS_UPDATE_PROXY:-}" \
+        fetch --depth=1 --no-tags -- "$WRS_SOURCE_REPO" "$WRS_SOURCE_REF"; do
+        [ "$attempt" -lt 3 ] || return 2
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+    done
+    commit=$(git --git-dir="$cache" rev-parse --verify 'FETCH_HEAD^{commit}') || return 2
+    git --git-dir="$cache" update-ref refs/wrs/last-fetch "$commit" || return 2
     current_version=$("$current" -version) || return 1
     if [ "${current_version##*-}" = "$(printf '%.7s' "$commit")" ]; then
         return 0
     fi
-    timeout -k 10 900 build.sh "$stage/source" "$stage/wrs-nas" "$commit"
+    mkdir "$stage/source" || return 1
+    git --git-dir="$cache" archive -o "$stage/source.tar" "$commit" || return 1
+    tar -xf "$stage/source.tar" -C "$stage/source" || return 1
+    timeout -k 10 900 build.sh "$stage/source" "$stage/wrs-nas" "$commit" || return 1
 )
 
 ready() {
@@ -107,6 +118,8 @@ while kill -0 "$server_pid" 2>/dev/null; do
                 fi
             fi
         fi
+    elif [ "$?" -eq 2 ]; then
+        result=git_failed
     fi
     job_pid=''
     rm -rf -- "$stage"

@@ -57,7 +57,8 @@ async function refreshNASUpdate() {
       running: '正在拉取、构建或切换版本…',
       updated: 'NAS 已更新',
       up_to_date: 'NAS 已是最新版本',
-      build_failed: '拉取或构建失败，请查看 NAS 容器日志',
+      git_failed: 'Git 拉取失败，请检查仓库、分支和 WRS_UPDATE_PROXY',
+      build_failed: '源码构建失败，请查看容器日志；Go 依赖下载使用 WRS_GOPROXY',
       start_failed: '新版本启动失败，已尝试恢复原版本',
       interrupted: '上次更新已中断',
     };
