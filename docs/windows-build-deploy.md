@@ -140,7 +140,7 @@ WRS-release.psd1
 
 ### 4.2 安装步骤
 
-1. 把分发 zip 解压，将包内所有文件放到目标机**同一个目录**。使用网页更新时，该目录为 `C:\Program Files\WRS`
+1. 把分发 zip 解压，将包内所有文件放到目标机**同一个目录**，解压位置可自行选择
 2. 以**管理员**运行 `WRSHostManager.exe`
 3. 填写配置：
    - **NAS 地址**：管理端口，如 `https://192.168.1.220:8443`
@@ -151,10 +151,21 @@ WRS-release.psd1
    - 导入 `wrs-codesign.cer` 到受信任根 + 受信任发布者
    - 添加 `15888` 入站防火墙规则
    - 注册 `WRSHostService` 服务（LocalSystem，开机自启 + 失败重启）
-   - 复制并注册 `WRSProvider.dll`（凭据提供程序）
+   - 自动将 §3 所列的八个发布文件安装到 `C:\Program Files\WRS`，释放管理工具内置的更新脚本，并注册凭据提供程序
 6. 点「**启动服务**」。首次启动时，服务自动申请证书并报备。
 
 完成后，NAS 前端「主机列表」应显示这台机器**在线**。
+
+若网页显示「尚未启用网页更新」，可在目标 Windows 的 PowerShell 核对服务位置和脚本：
+
+```powershell
+$service = Get-CimInstance Win32_Service -Filter "Name='WRSHostService'"
+$service.PathName
+if ($service.State -eq 'Running') { (Get-Process -Id $service.ProcessId).Path }
+Test-Path -LiteralPath 'C:\Program Files\WRS\Update-WRS.ps1' -PathType Leaf
+```
+
+服务路径应为 `C:\Program Files\WRS\WRSHostService.exe`。旧版服务仍指向解压目录、或脚本缺失时，从包含此修复的完整签名发布包运行管理工具，点击「注册服务」即可修复。
 
 ### 4.3 NAS 侧配置要点
 

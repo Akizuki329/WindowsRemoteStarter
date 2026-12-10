@@ -1,6 +1,8 @@
 #include "host_update.h"
+#include "wrs_protocol.h"
 #include "wrs_json.h"
 #include "wrs_version.h"
+#include "wrs_util.h"
 
 #include <windows.h>
 #include <filesystem>
@@ -11,7 +13,7 @@ namespace wrs {
 
 std::string HostUpdate(bool start) {
     // Same protected directory used to register WRSProvider.dll.
-    const std::filesystem::path dir = LR"(C:\Program Files\WRS)";
+    const std::filesystem::path dir = kInstallDir;
     const auto script = dir / L"Update-WRS.ps1";
     static std::mutex mutex;
     static HANDLE worker = nullptr;
@@ -29,10 +31,13 @@ std::string HostUpdate(bool start) {
                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     bool busy = probe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
     if (probe != INVALID_HANDLE_VALUE) CloseHandle(probe);
-    if (_wcsicmp(self, (dir / L"WRSHostService.exe").c_str()) ||
-        GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (_wcsicmp(self, (dir / L"WRSHostService.exe").c_str())) {
         state = "disabled";
-        message = "请先将完整签名包安装并注册到 C:\\Program Files\\WRS";
+        message = "当前服务路径：" + WideToUtf8(self) +
+                  "。请从新版管理工具点击「注册服务」以迁移安装。";
+    } else if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        state = "disabled";
+        message = "服务路径正确，但无法找到 Update-WRS.ps1。请从新版管理工具点击「注册服务」以恢复内置脚本。";
     } else if (worker || busy) {
         state = "running";
     } else if (start) {
@@ -66,9 +71,6 @@ std::string HostUpdate(bool start) {
         if (std::getline(result, message)) {
             state = message == "updated" || message == "current" ? message : "failed";
             if (state != "failed") message.clear();
-        } else if (GetFileAttributesW(lockPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            state = "failed";
-            message = "上次更新中断，请查看 Windows 服务和更新脚本状态";
         }
     }
     auto result = json::Value::MakeObject();

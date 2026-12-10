@@ -69,8 +69,26 @@ add_executable(WRSHostService
 )
 target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32 wbemuuid)
 
+# Embed the signed worker so registration can install/repair it even if the
+# loose .ps1 was omitted when copying the release to the target machine.
+set(worker_dir "${CMAKE_CURRENT_BINARY_DIR}/worker")
+file(MAKE_DIRECTORY "${worker_dir}")
+set(worker_script "${worker_dir}/Update-WRS.ps1")
+set(worker_rc "${worker_dir}/worker.rc")
+file(WRITE "${worker_dir}/worker.rc.in" "256 RCDATA \"${worker_script}\"\n")
+add_custom_command(
+  OUTPUT "${worker_rc}" "${worker_script}"
+  COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/scripts/Update-WRS.ps1" "${worker_script}"
+  COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign.ps1" -Files "${worker_script}"
+  COMMAND ${CMAKE_COMMAND} -E copy "${worker_dir}/worker.rc.in" "${worker_rc}"
+  DEPENDS scripts/Update-WRS.ps1 scripts/sign.ps1 "${worker_dir}/worker.rc.in"
+  VERBATIM
+)
 add_executable(WRSHostManager WIN32
+  "${worker_rc}"
   gui/main.cpp
+  gui/install.cpp
   gui/manager.cpp
   gui/updater.cpp
   gui/resources.rc

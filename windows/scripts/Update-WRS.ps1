@@ -10,11 +10,14 @@ $result = Join-Path $dir 'update-result.txt'
 $lock = [IO.File]::Open((Join-Path $dir 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 
 function Restore-Previous {
-    foreach ($file in $files) {
+    foreach ($file in ($files + 'WRS-release.psd1')) {
         $old = Join-Path $backup $file
         if ([IO.File]::Exists($old)) {
             [IO.File]::Replace($old, (Join-Path $dir $file), (Join-Path $work ($file + '.discard')))
         }
+    }
+    if ([IO.File]::Exists((Join-Path $backup 'manifest-absent'))) {
+        [IO.File]::Delete((Join-Path $dir 'WRS-release.psd1'))
     }
     Start-Service $service
     Remove-Item -LiteralPath $backup -Recurse -Force
@@ -76,11 +79,21 @@ try {
         }
     }
 
+    $installedManifest = Join-Path $dir 'WRS-release.psd1'
+    $hasManifest = [IO.File]::Exists($installedManifest)
+    if (!$hasManifest -or (Get-FileHash -LiteralPath $installedManifest).Hash -ne (Get-FileHash -LiteralPath $manifest).Hash) {
+        $changed += 'WRS-release.psd1'
+    }
     if ($changed.Count) {
         [IO.Directory]::CreateDirectory($backup) | Out-Null
         try {
             Stop-Service $service
             foreach ($file in $changed) {
+                if ($file -eq 'WRS-release.psd1' -and !$hasManifest) {
+                    [IO.File]::WriteAllText((Join-Path $backup 'manifest-absent'), '')
+                    [IO.File]::Move($manifest, $installedManifest)
+                    continue
+                }
                 [IO.File]::Replace((Join-Path $work $file), (Join-Path $dir $file), (Join-Path $backup $file))
             }
             Start-Service $service

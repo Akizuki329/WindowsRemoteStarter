@@ -17,6 +17,7 @@ constexpr int    kPasswordTtlSeconds     = 120; // service-side password holder 
 constexpr int    kReverseTsWindowSeconds = 60;  // anti-replay window for reverse delivery
 
 // ---- Well-known names ----
+inline constexpr wchar_t kInstallDir[] = LR"(C:\Program Files\WRS)";
 constexpr wchar_t kServiceName[]      = L"WRSHostService";
 constexpr wchar_t kServiceDisplayName[] = L"Windows Remote Starter Host Service";
 constexpr wchar_t kProductDir[]       = L"WRS";

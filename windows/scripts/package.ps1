@@ -43,7 +43,7 @@ foreach ($name in $programs) {
 
 # The signed manifest covers the OpenSSL runtime DLLs as well as WRS code.
 $worker = Join-Path $release 'Update-WRS.ps1'
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Update-WRS.ps1') -Destination $worker -Force
+Copy-Item -LiteralPath (Join-Path $build 'worker\Update-WRS.ps1') -Destination $worker -Force
 $signer = Get-Item ("Cert:\CurrentUser\My\" + $cert.Thumbprint) -ErrorAction SilentlyContinue
 function Sign-UpdateFile($path) {
     if ($unsignedBuild) { return }
@@ -54,7 +54,12 @@ function Sign-UpdateFile($path) {
         throw 'Release signing key unavailable.'
     }
 }
-Sign-UpdateFile $worker
+if (!$unsignedBuild) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $worker
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+        throw 'Embedded update worker is not signed by the release publisher.'
+    }
+}
 $payload = $programs + @('libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'Update-WRS.ps1')
 $lines = foreach ($name in $payload) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $release $name) -Algorithm SHA256).Hash

@@ -74,6 +74,11 @@ if (-not $cert) {
 foreach ($f in $Files) {
     if (-not $f -or -not (Test-Path $f)) { continue }
     Write-Host "Signing $f ..."
+    if ([IO.Path]::GetExtension($f) -eq '.ps1') {
+        $signature = Set-AuthenticodeSignature -LiteralPath $f -Certificate $cert -HashAlgorithm SHA256
+        if ($signature.Status -ne 'Valid') { throw "Update worker signing failed: $($signature.Status)" }
+        continue
+    }
     & $signtool sign /fd SHA256 /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $f 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Timestamp failed, retrying without timestamp ..."

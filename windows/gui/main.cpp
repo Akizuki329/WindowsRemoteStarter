@@ -612,25 +612,15 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case IDC_REGISTER: {
             if (!SaveConfigFromDlg(hwnd, cfg, true)) break;
             std::string err;
-            if (wrs::manager::TrustCodeSigningCert(err)) {
-                AppendLog(hwnd, L"代码签名证书已导入受信任存储。");
-            } else {
-                AppendLog(hwnd, wrs::Utf8ToWide("代码签名证书导入失败: " + err));
-            }
             if (wrs::manager::RegisterFirewallRule(err)) {
                 AppendLog(hwnd, L"已添加 15888 入站防火墙规则。");
             } else {
                 AppendLog(hwnd, wrs::Utf8ToWide("防火墙规则添加失败: " + err));
             }
-            if (wrs::manager::RegisterService(err)) {
-                AppendLog(hwnd, L"Windows 服务已注册（开机自启，LocalSystem）。");
+            if (wrs::manager::InstallAndRegister(err)) {
+                AppendLog(hwnd, L"客户端已安装。Windows 服务启动路径：C:\\Program Files\\WRS\\WRSHostService.exe");
             } else {
-                AppendLog(hwnd, wrs::Utf8ToWide("服务注册失败: " + err));
-            }
-            if (wrs::manager::RegisterCredentialProvider(err)) {
-                AppendLog(hwnd, L"凭据提供程序已注册（自动登录组件）。");
-            } else {
-                AppendLog(hwnd, wrs::Utf8ToWide("凭据提供程序注册失败: " + err));
+                AppendLog(hwnd, wrs::Utf8ToWide("安装注册失败：" + err));
             }
             RefreshStatus(hwnd, cfg.adapter_mac);
             break;

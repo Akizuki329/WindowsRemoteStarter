@@ -21,40 +21,18 @@ namespace wrs::manager {
 
 namespace {
 
-std::wstring QuoteExe() {
-    std::wstring exe = ServiceExePath();
-    if (exe.empty()) return exe;
-    return L"\"" + exe + L"\"";
-}
-
-} // namespace
-
-std::wstring ServiceExePath() {
-    // 1. same directory as this executable.
-    wchar_t self[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::wstring dir(self);
-    size_t slash = dir.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) dir.resize(slash + 1);
-    std::wstring candidate = dir + kServiceName + L".exe";
-    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
-
-    // 2. installed location.
-    std::wstring installed = L"C:\\Program Files\\WRS\\" + std::wstring(kServiceName) + L".exe";
-    if (GetFileAttributesW(installed.c_str()) != INVALID_FILE_ATTRIBUTES) return installed;
-    return {};
-}
-
-namespace {
-
 // Run regsvr32.exe [/u] /s on the given DLL and wait for it.
 bool RunRegsvr32(const std::wstring& dllPath, bool unregister, std::string& err) {
-    std::wstring cmdline = L"regsvr32.exe " + std::wstring(unregister ? L"/u " : L"") +
+    wchar_t system[MAX_PATH]{};
+    DWORD length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH) { err = "无法定位 Windows 系统目录"; return false; }
+    const std::wstring exe = std::wstring(system) + L"\\regsvr32.exe";
+    std::wstring cmdline = L"\"" + exe + L"\" " + std::wstring(unregister ? L"/u " : L"") +
                            L"/s \"" + dllPath + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+    if (!CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                         nullptr, nullptr, &si, &pi)) {
         err = "regsvr32 启动失败（错误 " + std::to_string(GetLastError()) + "）";
         return false;
@@ -73,59 +51,19 @@ bool RunRegsvr32(const std::wstring& dllPath, bool unregister, std::string& err)
 
 } // namespace
 
-std::wstring CredentialProviderDllPath() {
-    // 1. same directory as this executable.
-    wchar_t self[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::wstring dir(self);
-    size_t slash = dir.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) dir.resize(slash + 1);
-    std::wstring candidate = dir + L"WRSProvider.dll";
-    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
-    // 2. installed location.
-    std::wstring installed = L"C:\\Program Files\\WRS\\WRSProvider.dll";
-    if (GetFileAttributesW(installed.c_str()) != INVALID_FILE_ATTRIBUTES) return installed;
-    return {};
-}
-
 bool RegisterCredentialProvider(std::string& err) {
-    std::wstring src = CredentialProviderDllPath();
-    if (src.empty()) { err = "未找到 WRSProvider.dll（请与 GUI 放同一目录）"; return false; }
-
-    CreateDirectoryW(L"C:\\Program Files\\WRS", nullptr);
-    std::wstring dst = L"C:\\Program Files\\WRS\\WRSProvider.dll";
-    if (_wcsicmp(src.c_str(), dst.c_str()) != 0) {
-        if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
-            DWORD e = GetLastError();
-            err = "复制 WRSProvider.dll 失败（错误 " + std::to_string(e) + "）";
-            return false;
-        }
-    }
+    const std::wstring dst = std::wstring(kInstallDir) + L"\\WRSProvider.dll";
     return RunRegsvr32(dst, false, err);
 }
 
 bool UnregisterCredentialProvider(std::string& err) {
-    std::wstring dst = L"C:\\Program Files\\WRS\\WRSProvider.dll";
+    std::wstring dst = std::wstring(kInstallDir) + L"\\WRSProvider.dll";
     if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES) return true; // not installed
     return RunRegsvr32(dst, true, err);
 }
 
 bool TrustCodeSigningCert(std::string& err) {
-    // Resolve wrs-codesign.cer (next to the GUI, then Program Files\WRS).
-    wchar_t self[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::wstring dir(self);
-    size_t slash = dir.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) dir.resize(slash + 1);
-    std::wstring cerPath = dir + L"wrs-codesign.cer";
-    if (GetFileAttributesW(cerPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        cerPath = L"C:\\Program Files\\WRS\\wrs-codesign.cer";
-        if (GetFileAttributesW(cerPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            err = "未找到 wrs-codesign.cer（请与 GUI 放同一目录）";
-            return false;
-        }
-    }
-
+    const std::wstring cerPath = std::wstring(kInstallDir) + L"\\wrs-codesign.cer";
     HANDLE h = CreateFileW(cerPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = "读取 wrs-codesign.cer 失败"; return false; }
@@ -177,9 +115,7 @@ bool RegisterFirewallRule(std::string& err) {
 }
 
 bool RegisterService(std::string& err) {
-    std::wstring exe = QuoteExe();
-    if (exe.empty()) { err = "未找到 WRSHostService.exe（请与 GUI 放同一目录，或安装到 Program Files\\WRS）"; return false; }
-
+    const std::wstring exe = L"\"" + std::wstring(kInstallDir) + L"\\WRSHostService.exe\"";
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
     if (!scm) { err = "OpenSCManager 失败（请以管理员运行，错误 " + std::to_string(GetLastError()) + "）"; return false; }
 
@@ -189,8 +125,16 @@ bool RegisterService(std::string& err) {
                                    exe.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
     if (!svc) {
         DWORD e = GetLastError();
+        if (e == ERROR_SERVICE_EXISTS) {
+            svc = OpenServiceW(scm, kServiceName, SERVICE_CHANGE_CONFIG);
+            bool ok = svc && ChangeServiceConfigW(svc, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
+                SERVICE_NO_CHANGE, exe.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            if (!ok) err = "更新已注册服务的启动路径失败（错误 " + std::to_string(GetLastError()) + "）";
+            if (svc) CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            return ok;
+        }
         CloseServiceHandle(scm);
-        if (e == ERROR_SERVICE_EXISTS) return true;   // already registered
         err = "CreateService 失败（错误 " + std::to_string(e) + "）";
         return false;
     }

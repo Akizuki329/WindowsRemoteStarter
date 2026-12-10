@@ -5,6 +5,8 @@
 
 namespace wrs::manager {
 
+bool InstallAndRegister(std::string& err);
+
 // Service control (require elevation).
 bool RegisterService(std::string& err);
 bool UnregisterService(std::string& err);
@@ -17,11 +19,7 @@ std::string ServiceState();
 // Poll until the service reports stopped / not installed (true) or timeout (false).
 bool WaitForServiceStopped(int timeoutMs);
 
-// Resolve WRSHostService.exe (same dir as this exe, then Program Files\WRS).
-std::wstring ServiceExePath();
-
-// Credential provider (auto-login): copy WRSProvider.dll to Program Files\WRS and
-// regsvr32 it (register) / regsvr32 /u (unregister).
+// Register or unregister the installed credential provider.
 bool RegisterCredentialProvider(std::string& err);
 bool UnregisterCredentialProvider(std::string& err);
 
