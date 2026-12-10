@@ -27,3 +27,9 @@ Thumbs.db
 /data/
 /nas/simhost
 /dist/
+
+# 本地 Hook 诊断脚本（hook-tests/README.md）
+/hook-tests/
+
+# 本地 CMake 验证构建目录
+/cmake-build-verify/

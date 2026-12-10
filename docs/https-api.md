@@ -282,8 +282,58 @@
 - `logged_out` 表示未登录，`logging_in` 表示远程登录凭据已送达、仍在有效期内，且凭据提供程序尚未报告失败，`logged_in` 表示 Windows 有已登录用户会话。旧服务或查询失败时返回 `unknown`。
 - 用途：前端「刷新探测」按钮 → NAS 对每台主机调用本端点。主机有回应 = 在线（更新 LastSeen）；无回应/连接失败 = 离线（如已关机）。
 
-## 8. 关机 / 急停与状态确认流程
+### 7.5 POST /api/v1/hooks —— 列出已注册的 Hook 脚本
 
+请求体：`{}`（任意）
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "available": true,
+  "hooks": ["backup.ps1"],
+  "hook_status": {
+    "backup.ps1": {
+      "state": "completed",
+      "exit_code": 0,
+      "log": "C:\\ProgramData\\WRS\\hooks\\backup.log",
+      "session": 1
+    }
+  }
+}
+```
+
+- `hooks` 来自主机 `config.json` 的注册列表；`hook_status` 为每个脚本最近一次运行的状态：
+  `idle` 未执行、`running` 执行中、`completed` 已完成、`failed` 执行失败、`unavailable` 无法运行。
+- `available=false` 表示**当前不能运行任何 Hook**，`reason` 给出分类：
+  `no_session`（没有已登录的桌面用户）、`not_admin`（登录用户不是管理员）、
+  `token_failed`（拿不到提权令牌）。此时 `msg` 为可直接展示的中文原因。
+- `session` 是实际运行脚本的 Windows 会话号；`log` 是脚本 stdout/stderr 的落盘路径。
+
+### 7.6 POST /api/v1/hooks/run —— 执行一个 Hook 脚本
+
+请求体：`{"name": "backup.ps1"}`（文件名，必须在主机的注册列表里）
+
+响应 `200`：`{"ok": true, "available": true, "msg": ""}`；失败也是 `200`，但
+`ok=false` 且 `msg` 给出原因（`available=false` + `reason` 表示整机当前不可用）：
+
+```json
+{"ok": false, "available": false, "reason": "no_session",
+ "msg": "当前没有已登录的桌面用户（Windows 未登录或会话已注销）"}
+```
+
+**运行位置**：Hook 不在服务自身的会话 0 里跑，而是由服务取出**已登录用户的完整管理员令牌**，
+在用户的交互桌面（`winsta0\default`）上创建 PowerShell。因此：
+
+- 脚本天然是提权的，`Start-Process -Verb RunAs` 这类写法不会再触发 UAC 同意框；
+- 脚本启动的窗口对用户可见、可操作；
+- **没有任何已登录的桌面用户时直接拒绝执行**（`no_session`），不会退回去在会话 0 里跑。
+
+> 前提：登录用户必须是管理员（UAC 打开时的受限令牌会被换成链接的完整令牌，不需要用户点同意）。
+> 普通用户登录时返回 `not_admin`。
+
+## 8. 关机 / 急停与状态确认流程
 ```
 前端「关机」→ NAS POST /api/v1/hosts/{mac}/shutdown（Basic Auth）
   → NAS mTLS 下发 /api/v1/shutdown → 主机 ACK → InitiateSystemShutdownEx 关机

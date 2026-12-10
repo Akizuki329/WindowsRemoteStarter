@@ -179,15 +179,22 @@ type HookStatus struct {
 	State    string  `json:"state"`
 	ExitCode *uint32 `json:"exit_code,omitempty"`
 	Error    string  `json:"error,omitempty"`
+	Log      string  `json:"log,omitempty"`
+	Session  *uint32 `json:"session,omitempty"`
 }
 
 type HookResult struct {
-	OK     bool                  `json:"ok"`
-	Hooks  []string              `json:"hooks"`
-	Status map[string]HookStatus `json:"hook_status,omitempty"`
+	OK        bool                  `json:"ok"`
+	Msg       string                `json:"msg,omitempty"`
+	Available *bool                 `json:"available,omitempty"`
+	Reason    string                `json:"reason,omitempty"`
+	Hooks     []string              `json:"hooks"`
+	Status    map[string]HookStatus `json:"hook_status,omitempty"`
 }
 
 // Hooks lists the local allowlist or starts one named script.
+// Hook 只能运行在已登录用户的桌面（提权令牌）里，因此主机可能返回
+// available=false + reason（no_session / not_admin / token_failed）。
 func (c *Client) Hooks(addr, name string) (*HookResult, error) {
 	path := "/api/v1/hooks"
 	if name != "" {
@@ -207,6 +214,9 @@ func (c *Client) Hooks(addr, name string) (*HookResult, error) {
 		return nil, err
 	}
 	if !result.OK {
+		if result.Msg != "" {
+			return nil, fmt.Errorf("%s", result.Msg)
+		}
 		return nil, fmt.Errorf("Windows 未接受 Hook 请求")
 	}
 	return &result, nil

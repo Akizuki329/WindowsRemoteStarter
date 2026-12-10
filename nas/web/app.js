@@ -106,17 +106,19 @@ const toastBox = document.getElementById('toastBox');
 
 let modalOnConfirm = null;
 
-function showModal({ title, bodyHTML, confirmText = '确认', danger = true, onConfirm }) {
+function showModal({ title, bodyHTML, confirmText = '确认', danger = true, confirmDisabled = false, onConfirm }) {
   modalTitle.textContent = title;
   modalBody.innerHTML = bodyHTML;
   modalConfirm.textContent = confirmText;
   modalConfirm.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  modalConfirm.disabled = !!confirmDisabled;
   modalOnConfirm = onConfirm;
   modalOverlay.hidden = false;
 }
 
 function closeModal() {
   modalOverlay.hidden = true;
+  modalConfirm.disabled = false;
   modalOnConfirm = null;
 }
 
@@ -320,21 +322,29 @@ function bindEvents() {
     btn.onclick = async () => {
       const url = `/api/v1/hosts/${encodeURIComponent(btn.dataset.hooks)}/hooks`;
       try {
-        const { hooks, hook_status = {} } = await api(url);
+        const { hooks, hook_status = {}, available = true, msg = '' } = await api(url);
         if (!hooks.length) return showToast('此主机尚未配置 Hook 脚本');
-        const states = { idle: '未执行', running: '执行中', completed: '已完成', failed: '执行失败' };
+        const states = { idle: '未执行', running: '执行中', completed: '已完成',
+                         failed: '执行失败', unavailable: '无法运行' };
         const choices = hooks.map((name, index) => {
           const status = hook_status[name];
           const label = states[status?.state] || '状态未知';
           const code = status?.exit_code == null ? '' : '（退出码 ' + status.exit_code + '）';
+          const where = status?.session == null ? '' : '（会话 ' + status.session + '）';
           return '<label class="radio-row"><input type="radio" name="hook-choice" value="' +
-            index + '"' + (index === 0 ? ' checked' : '') + '> ' + escapeHtml(name) +
-            ' · ' + label + code + (status?.error ? ' · ' + escapeHtml(status.error) : '') + '</label>';
+            index + '"' + (index === 0 ? ' checked' : '') + (available ? '' : ' disabled') + '> ' +
+            escapeHtml(name) + ' · ' + label + code + where +
+            (status?.error ? ' · ' + escapeHtml(status.error) : '') + '</label>';
         });
+        // Hook 跑在“已登录用户的桌面 + 提权令牌”里；没有登录用户时整组按钮灰掉并说明原因。
+        const note = available ? '' :
+          '<div class="muted" style="margin-bottom:8px">⚠ ' +
+          escapeHtml(msg || '当前无法运行 Hook') + '</div>';
         showModal({
           title: 'Windows Hook',
-          bodyHTML: choices.join(''),
+          bodyHTML: note + choices.join(''),
           confirmText: '执行',
+          confirmDisabled: !available,
           onConfirm: async () => {
             const name = hooks[modalBody.querySelector('input[name="hook-choice"]:checked').value];
             try {

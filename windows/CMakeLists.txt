@@ -66,8 +66,9 @@ add_executable(WRSHostService
   service/listener.cpp
   service/host_update.cpp
   service/pipe_server.cpp
+  service/user_session.cpp
 )
-target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32 wbemuuid)
+target_link_libraries(WRSHostService PRIVATE wrs_common wtsapi32 wbemuuid userenv)
 
 # Embed the signed worker so registration can install/repair it even if the
 # loose .ps1 was omitted when copying the release to the target machine.
@@ -112,6 +113,11 @@ target_link_libraries(tls_demo_ssl PRIVATE ws2_32
 # Standalone login test (LsaLogonUser with a KerbInteractiveLogon blob).
 add_executable(login_demo tools/login_demo.cpp)
 target_link_libraries(login_demo PRIVATE secur32 advapi32)
+
+# Hook 运行环境诊断：打印交互会话与「能否拿到提权令牌」（排查 Hook 无法运行）。
+add_executable(hook_session_probe tools/hook_session_probe.cpp service/user_session.cpp)
+target_include_directories(hook_session_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/service)
+target_link_libraries(hook_session_probe PRIVATE wtsapi32 userenv)
 
 # Credential provider (auto-login) COM DLL. Deliberately minimal: no OpenSSL/common
 # dependencies, since it is loaded by LogonUI.exe.

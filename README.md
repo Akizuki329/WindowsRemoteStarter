@@ -189,6 +189,19 @@ powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
 
 > 密码全程不落盘：NAS 内存暂存（TTL 5 分钟）、服务 DPAPI 仅驻留内存（TTL 120s）、提交后立即销毁。
 
+### Hook 脚本（自定义 PowerShell）
+
+在管理工具里把本机 `.ps1` 的绝对路径注册为 Hook（勾选「允许此版本使用 RemoteSigned」授权，
+脚本改动后必须重新保存以刷新哈希），之后可以在网页「Hook 脚本」里触发，也可以在管理工具里「试运行」。
+
+- **运行位置**：服务取出**已登录用户的完整管理员令牌**，在用户的交互桌面启动 PowerShell。
+  脚本天生提权，`Start-Process -Verb RunAs` 之类的写法不会再弹 UAC，脚本打开的窗口用户可见可操作；
+  全程不修改 UAC / 组策略 / 注册表等全局配置。
+- **前提**：主机必须有一个已登录的**管理员**桌面用户。没有登录用户时网页 Hook 对话框里的
+  「执行」按钮会置灰，触发请求也会被拒绝并返回原因（`no_session`）；登录用户不是管理员时返回 `not_admin`。
+- **日志**：每次运行的 stdout/stderr 写入 `%ProgramData%\WRS\hooks\<脚本名>.log`，
+  GUI 状态栏 / 网页状态里会显示该路径和退出码。
+
 ## 文档
 
 | 文档 | 内容 |
