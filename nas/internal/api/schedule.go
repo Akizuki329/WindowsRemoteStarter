@@ -13,7 +13,14 @@ import (
 	"wrs-nas/internal/wol"
 )
 
+const (
+	taskHook     = "hook"
+	taskWake     = "wake"
+	taskShutdown = "shutdown"
+)
+
 type task struct {
+	Kind   string `json:"kind"`
 	ID     string `json:"id"`
 	MAC    string `json:"mac"`
 	Key    string `json:"key"`
@@ -39,9 +46,23 @@ func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, codeBadParam, "参数错误")
 			return
 		}
+		switch t.Kind {
+		case "", taskHook:
+			t.Kind = taskHook
+			t.Name = strings.TrimSpace(t.Name)
+			if t.Name == "" || len(t.Name) > 512 {
+				writeErr(w, 400, codeBadParam, "请填写有效的 Hook 名称")
+				return
+			}
+		case taskWake, taskShutdown:
+			t.Name = ""
+		default:
+			writeErr(w, 400, codeBadParam, "未知的任务类型")
+			return
+		}
 		_, err := time.Parse("15:04", t.At)
-		if err != nil || len(t.At) != 5 || t.Days < 1 || t.Days > 127 || strings.TrimSpace(t.Name) == "" || len(t.Name) > 512 {
-			writeErr(w, 400, codeBadParam, "请填写 Hook 名称、时间和星期")
+		if err != nil || len(t.At) != 5 || t.Days < 1 || t.Days > 127 {
+			writeErr(w, 400, codeBadParam, "请选择执行时间和星期")
 			return
 		}
 		t.ID, t.Key, t.MAC, t.Last, t.Result = newCmdID(), key, mac, "", ""
@@ -53,8 +74,15 @@ func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case "POST":
 		for _, v := range p.Tasks {
-			if v.MAC == mac && v.Name == t.Name && v.At == t.At && v.Days&t.Days != 0 {
+			if v.MAC != mac || v.At != t.At || v.Days&t.Days == 0 {
+				continue
+			}
+			if v.Kind == t.Kind && v.Name == t.Name {
 				writeErr(w, 409, codeBadParam, "该时间已有相同任务")
+				return
+			}
+			if v.Kind == taskShutdown || t.Kind == taskShutdown {
+				writeErr(w, 409, codeBadParam, "关机不能与其他任务安排在同一分钟")
 				return
 			}
 		}
@@ -174,7 +202,7 @@ func (s *Server) finish(group []task, result string) {
 			}
 		}
 	}); err != nil {
-		log.Printf("记录 Hook 结果失败: %v", err)
+		log.Printf("记录定时任务结果失败: %v", err)
 	}
 }
 
@@ -197,7 +225,9 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 	}
 	defer s.lockLogin(mac)()
 	client := s.pusher.ForHost(mac, key)
-	for _, addr := range e.ListenAddrs() {
+	addrs := e.ListenAddrs()
+	shutdown := group[0].Kind == taskShutdown
+	for _, addr := range addrs {
 		if ctx.Err() != nil {
 			return ""
 		}
@@ -207,6 +237,32 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 		}
 		if ctx.Err() != nil {
 			return ""
+		}
+		if shutdown {
+			if !p.active(group[0]) {
+				return "已取消"
+			}
+			ack, err := client.SendShutdown(addr, pusher.ShutdownMessage{CmdID: newCmdID(), TS: time.Now().Unix()})
+			if err != nil || ack != pusher.AckOK {
+				return "关机失败或未收到确认"
+			}
+			return "关机命令已送达"
+		}
+		// Wake and Hook tasks may share a probe, but only Hooks require a session.
+		for _, t := range group {
+			if t.Kind == taskWake && p.active(t) {
+				result := "主机已在线"
+				if *woke {
+					result = "已唤醒并确认在线"
+				}
+				if len(group) == 1 {
+					return result
+				}
+				s.finish([]task{t}, result)
+			}
+		}
+		if !slices.ContainsFunc(group, func(t task) bool { return t.Kind == taskHook && p.active(t) }) {
+			return "已取消"
 		}
 		switch state {
 		case "logged_in":
@@ -221,7 +277,7 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 				return "Windows 会话无法运行 Hook"
 			}
 			for _, t := range group {
-				if !p.active(t) || ctx.Err() != nil {
+				if t.Kind != taskHook || !p.active(t) || ctx.Err() != nil {
 					continue
 				}
 				result := "Hook 不在主机列表中"
@@ -258,9 +314,12 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 		}
 		return ""
 	}
-	if !*woke && !*sent && ctx.Err() == nil {
+	if shutdown {
+		return "主机离线或不可达，未发送关机命令"
+	}
+	if !*woke && !*sent && ctx.Err() == nil && slices.ContainsFunc(group, p.active) {
 		packet, err := wol.BuildMagicPacket(mac)
-		if err != nil || wol.Send(packet) != nil {
+		if err != nil || s.sendMagic(packet) != nil {
 			return "唤醒失败"
 		}
 		*woke = true

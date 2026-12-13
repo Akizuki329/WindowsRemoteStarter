@@ -86,6 +86,10 @@ func openStore(state, tlsKey string) (*privateStore, error) {
 			return nil, err
 		}
 		for id, t := range p.Tasks {
+			if t.Kind == "" {
+				t.Kind = taskHook
+				p.Tasks[id] = t
+			}
 			if t.Result == pending {
 				t.Result = "服务重启，结果未知"
 				p.Tasks[id] = t

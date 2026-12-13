@@ -28,6 +28,7 @@ import (
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
 	"wrs-nas/internal/version"
+	"wrs-nas/internal/wol"
 )
 
 // 业务错误码（与设计文档 §9.2 对齐，新增 2006）。
@@ -52,6 +53,7 @@ type Server struct {
 	loginLocks  sync.Map // MAC -> *sync.Mutex，串行处理手动下发、补发和自动登录
 	store       *privateStore
 	dialDesktop desktop.DialContext
+	sendMagic   func([]byte) error
 	desktops    desktopSessions
 	identityMu  sync.RWMutex
 	cfg         *config.Config
@@ -90,6 +92,7 @@ func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
 	}
 	return &Server{
 		store:       store,
+		sendMagic:   wol.Send,
 		dialDesktop: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
 		cfg:         cfg,
 		desktops:    desktopSessions{sessions: make(map[string]*desktopSession)},

@@ -638,7 +638,7 @@ async function refreshHostProbe(mac, btn) {
   }
 }
 
-// ==================== 登录/登出 ====================
+// ==================== 定时任务 ====================
 
 async function editSchedules(mac) {
   const base = '/api/v1/hosts/' + encodeURIComponent(mac);
@@ -648,32 +648,60 @@ async function editSchedules(mac) {
     const {tasks, ready} = await api(url);
     const rows = tasks.map(t => {
       const repeat = t.days === 127 ? '每天' : '周' + days.filter((_,i) => t.days & (1<<i)).join('、');
-      return `<div class="task-row"><strong>${escapeHtml(t.name)}</strong> · ${repeat} ${escapeHtml(t.at)}
+      const title = t.kind === 'wake' ? '开机' : t.kind === 'shutdown' ? '关机' : 'Hook · ' + t.name;
+      return `<div class="task-row"><strong>${escapeHtml(title)}</strong> · ${repeat} ${escapeHtml(t.at)}
         <button class="btn" data-remove="${escapeHtml(t.id)}">删除</button>
         <div class="muted">${escapeHtml(t.last + ' ' + (t.result || '尚未执行'))}</div></div>`;
     }).join('');
     showModal({
-      title: '定时 Hook · 北京时间',
+      title: '定时任务 · 北京时间',
       bodyHTML: `<div class="schedule">
-        <div class="muted">${ready ? '已保存自动登录凭据 <button class="btn" data-remove="credential">清除凭据</button>' :
-        '未保存凭据。请在 Windows 未登录时勾选“授权 NAS 自动登录”并成功登录一次。已有会话可直接运行。'}</div>
         ${rows || '<div>暂无定时任务</div>'}
-        <label>Hook 名称<input id="taskName" list="hookOptions" placeholder="可手动输入完整脚本名"><datalist id="hookOptions"></datalist></label>
+        <label>任务类型<select id="taskKind">
+          <option value="hook">执行 Hook</option>
+          <option value="wake">开机</option>
+          <option value="shutdown">关机</option>
+        </select></label>
+        <div id="hookFields">
+          <label>Hook 名称<input id="taskName" list="hookOptions" placeholder="可手动输入完整脚本名"><datalist id="hookOptions"></datalist></label>
+          <div class="muted">${ready ? '已保存自动登录凭据 <button class="btn" data-remove="credential">清除凭据</button>' :
+          '未保存凭据。请在 Windows 未登录时勾选“授权 NAS 自动登录”并成功登录一次。已有会话可直接运行。'}</div>
+        </div>
+        <div id="wakeNote" class="muted" hidden>只唤醒主机，不自动登录。已在线时无需操作。</div>
         <label>执行时间<input id="taskTime" type="time" value="08:00"></label>
-        <div>每周 ${days.map((d,i)=>`<label><input type="checkbox" value="${1<<i}" checked>${d}</label>`).join(' ')}</div>
+        <div id="taskDays">每周 ${days.map((d,i)=>`<label><input type="checkbox" value="${1<<i}" checked>${d}</label>`).join(' ')}</div>
+        <div id="shutdownNote" hidden>
+          关机会强制关闭应用，未保存的内容可能丢失。主机离线时跳过。
+          <label><input type="checkbox" id="acceptShutdown"> 确认定时关机</label>
+        </div>
         </div>`,
       danger: false, confirmText: '添加任务',
       onConfirm: async () => {
-        const name = modalBody.querySelector('#taskName').value.trim();
+        const kind = modalBody.querySelector('#taskKind').value;
+        const name = kind === 'hook' ? modalBody.querySelector('#taskName').value.trim() : '';
         const at = modalBody.querySelector('#taskTime').value;
-        const days = [...modalBody.querySelectorAll('input:checked')].reduce((v,el)=>v|Number(el.value),0);
+        const days = [...modalBody.querySelectorAll('#taskDays input:checked')].reduce((v,el)=>v|Number(el.value),0);
         try {
-          await api(url, {method:'POST', body: JSON.stringify({name,at,days})});
+          await api(url, {method:'POST', body: JSON.stringify({kind,name,at,days})});
           showToast('定时任务已添加','ok');
           editSchedules(mac);
         } catch (e) { showToast(e.message,'err'); }
       }
     });
+    const kind = modalBody.querySelector('#taskKind');
+    const consent = modalBody.querySelector('#acceptShutdown');
+    function updateFields() {
+      const shutdown = kind.value === 'shutdown';
+      modalBody.querySelector('#hookFields').hidden = kind.value !== 'hook';
+      modalBody.querySelector('#wakeNote').hidden = kind.value !== 'wake';
+      modalBody.querySelector('#shutdownNote').hidden = !shutdown;
+      modalConfirm.className = shutdown ? 'btn btn-danger' : 'btn btn-primary';
+      modalConfirm.disabled = (shutdown && !consent.checked) ||
+        (kind.value === 'hook' && !modalBody.querySelector('#taskName').value.trim()) ||
+        !modalBody.querySelector('#taskTime').value || !modalBody.querySelector('#taskDays input:checked');
+    }
+    modalBody.querySelector('.schedule').oninput = updateFields;
+    updateFields();
     modalBody.querySelectorAll('[data-remove]').forEach(btn => {
       btn.onclick = async () => {
         if (!confirm(btn.dataset.remove === 'credential' ? '清除此主机在 NAS 保存的自动登录凭据？' : '删除这条定时任务？')) return;

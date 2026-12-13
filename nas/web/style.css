@@ -294,7 +294,9 @@ section.card { margin-bottom: 16px; }
 .desktop-page #viewport:empty { display: none; }
 [hidden] { display: none !important; }
 .schedule { display:grid; gap:14px; max-height:60vh; overflow:auto; overflow-wrap:anywhere; }
-.schedule input:not([type=checkbox]) { display:block; width:100%; padding:8px; }
+.schedule select, .schedule input:not([type=checkbox]) { display:block; width:100%; padding:8px; }
+.schedule #shutdownNote { color:var(--danger, #b42318); }
+.schedule #shutdownNote label { display:block; margin-top:8px; }
 .schedule input[type=checkbox], #rememberDevice { width:auto; }
 .schedule label { white-space:nowrap; }
 .task-row { padding:8px 0; border-bottom:1px solid #8885; }

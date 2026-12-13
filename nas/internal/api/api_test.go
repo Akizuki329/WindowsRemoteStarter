@@ -400,6 +400,14 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	states := make(chan string, 1)
 	host := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/shutdown":
+			var msg pusher.ShutdownMessage
+			if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.CmdID == "" || msg.Reboot {
+				http.Error(w, "invalid shutdown", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(pusher.AckMessage{CmdID: msg.CmdID})
+			return
 		case "/api/v1/password":
 			var msg pusher.PasswordMessage
 			if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Password != "win-secret" {
@@ -604,4 +612,64 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	if resp.StatusCode != 200 || len(p.Tasks) != 0 {
 		t.Fatal("delete")
 	}
+	t.Run("scheduled power", func(t *testing.T) {
+		create := func(kind, at string, want int) {
+			t.Helper()
+			resp, raw := doReq(t, env.noCert, "POST", url, "admin", "admin-pass", map[string]any{"kind": kind, "at": at, "days": 2})
+			if resp.StatusCode != want {
+				t.Fatalf("%s: %d %s", kind, resp.StatusCode, raw)
+			}
+		}
+		create("invalid", "08:00", 400)
+		create("wake", "08:00", 200)
+		create("wake", "08:00", 409)
+		create("shutdown", "08:00", 409)
+		create("shutdown", "20:00", 200)
+		create("wake", "20:00", 409)
+		var wake, shutdown task
+		for id, v := range p.Tasks {
+			v.Result = pending
+			p.Tasks[id] = v
+			switch v.Kind {
+			case taskWake:
+				wake = v
+			case taskShutdown:
+				shutdown = v
+			}
+		}
+		if wake.ID == "" || shutdown.ID == "" {
+			t.Fatal("missing power tasks")
+		}
+		packets := 0
+		s.sendMagic = func(packet []byte) error { packets++; return nil }
+		sent, woke := false, false
+		step := func(v task, want string) {
+			t.Helper()
+			got := s.step(t.Context(), testMAC, []task{v}, &sent, &woke)
+			if got != want || sent {
+				t.Fatalf("%s: %q, attempted login=%v", v.Kind, got, sent)
+			}
+		}
+		states <- "logged_out"
+		step(wake, "主机已在线")
+		step(shutdown, "关机命令已送达")
+		if err := s.reg.MarkOffline(testMAC); err != nil {
+			t.Fatal(err)
+		}
+		step(shutdown, "主机离线或不可达，未发送关机命令")
+		if packets != 0 {
+			t.Fatal("unexpected wake")
+		}
+		step(wake, "")
+		step(wake, "")
+		if packets != 1 {
+			t.Fatal("expected one magic packet")
+		}
+		resp, raw := doReq(t, env.hostCli, "POST", env.host.URL+"/api/v1/hosts/register", "", "", regBody)
+		if resp.StatusCode != 200 {
+			t.Fatal(string(raw))
+		}
+		states <- "logged_out"
+		step(wake, "已唤醒并确认在线")
+	})
 }
