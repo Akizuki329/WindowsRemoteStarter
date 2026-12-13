@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"wrs-nas/internal/config"
@@ -19,6 +20,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Save     bool   `json:"save_for_hooks"`
 		TTLS     int    `json:"ttl_s"`
 	}
 	if err := decodeBody(r, &body); err != nil {
@@ -38,7 +40,10 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
 		return
 	}
+	defer s.lockLogin(mac)()
 	cmdID := newCmdID()
+	s.markAttempt(mac, cmdID, body.Save)
+	s.queue.Delete(mac)
 
 	// 主机在线：按候选地址顺序 fallback 反向下发（多网卡场景首选可达 IP）
 	addrs := e.ListenAddrs()
@@ -51,7 +56,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		}
 		var lastErr error
 		for _, addr := range addrs {
-			status, err := s.pusher.ForHost(mac, e.IdentityKey()).SendPassword(addr, msg)
+			status, err := s.deliver(mac, e.IdentityKey(), addr, msg)
 			if err == nil && status == pusher.AckOK {
 				s.NoteCmd(cmdID, "ack_ok", mac)
 				writeJSON(w, http.StatusOK, map[string]any{
@@ -76,8 +81,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	if ttl <= 0 {
 		ttl = s.cfg.PasswordTTLS
 	}
-	p := s.queue.Set(mac, cmdID, body.Username, []byte(body.Password))
-	p.ExpireAt = time.Now().Add(time.Duration(ttl) * time.Second)
+	p := s.queue.SetUntil(mac, cmdID, body.Username, []byte(body.Password), time.Now().Add(time.Duration(ttl)*time.Second))
 	s.NoteCmd(cmdID, "queued", mac)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
@@ -115,8 +119,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) flushQueued(mac string) {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
+	defer s.lockLogin(mac)()
 	p := s.queue.Take(mac)
 	if p == nil {
+		return
+	}
+	if !time.Now().Before(p.ExpireAt) {
+		secure.WipeBytes(p.Password)
+		s.NoteCmd(p.CmdID, "expired", mac)
 		return
 	}
 	e := s.reg.Get(mac)
@@ -128,7 +138,7 @@ func (s *Server) flushQueued(mac string) {
 	addr, ok := e.ListenAddr()
 	if !ok {
 		// 仍无可用地址：放回队列
-		s.queue.Set(mac, p.CmdID, p.Username, p.Password)
+		s.queue.SetUntil(mac, p.CmdID, p.Username, p.Password, p.ExpireAt)
 		return
 	}
 	_ = addr
@@ -142,7 +152,7 @@ func (s *Server) flushQueued(mac string) {
 	}
 	// 多网卡 fallback：依次尝试所有候选地址
 	for _, a := range e.ListenAddrs() {
-		status, err := s.pusher.ForHost(mac, e.IdentityKey()).SendPassword(a, msg)
+		status, err := s.deliver(mac, e.IdentityKey(), a, msg)
 		if err == nil && status == pusher.AckOK {
 			s.NoteCmd(p.CmdID, "ack_ok", mac)
 			return
@@ -154,4 +164,23 @@ func (s *Server) flushQueued(mac string) {
 		log.Printf("补发密码到 %s 失败（尝试下一候选 %s）: %v", mac, a, err)
 	}
 	s.NoteCmd(p.CmdID, "failed", "所有候选地址均不可达")
+}
+
+func (s *Server) deliver(mac, key, addr string, msg pusher.PasswordMessage) (int, error) {
+	client := s.pusher.ForHost(mac, key)
+	prior := ""
+	if s.shouldTrack(mac, msg.CmdID) {
+		prior, _ = client.Probe(addr)
+	}
+	ack, err := client.SendPassword(addr, msg)
+	if err == nil && ack == pusher.AckOK && prior != "" {
+		go s.watchLogin(mac, key, addr, msg, prior)
+	}
+	return ack, err
+}
+func (s *Server) lockLogin(mac string) func() {
+	v, _ := s.loginLocks.LoadOrStore(mac, new(sync.Mutex))
+	m := v.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
 }

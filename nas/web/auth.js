@@ -1,33 +1,9 @@
 'use strict';
+try { sessionStorage.removeItem('wrs_auth'); } catch (_) {}
 
-// ==================== 认证 ====================
-const AUTH_KEY = 'wrs_auth';
-
-function getAuth() {
-  return sessionStorage.getItem(AUTH_KEY); // base64(user:pass)
-}
-
-function setAuth(user, pass) {
-  sessionStorage.setItem(AUTH_KEY, btoa(unescape(encodeURIComponent(user + ':' + pass))));
-}
-
-function clearAuth() {
-  sessionStorage.removeItem(AUTH_KEY);
-}
-
-function decodeAuthUser(auth) {
-  try {
-    return decodeURIComponent(escape(atob(auth))).split(':')[0];
-  } catch (_) {
-    return '';
-  }
-}
-
-// ==================== 请求封装 ====================
 async function api(path, options = {}) {
   const headers = Object.assign({}, options.headers || {});
-  const auth = getAuth();
-  if (auth) headers['Authorization'] = 'Basic ' + auth;
+  headers['X-WRS'] = '1';
   if (options.body !== undefined && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
@@ -35,7 +11,7 @@ async function api(path, options = {}) {
   let data = null;
   try { data = await resp.json(); } catch (_) { /* 无 JSON 响应体 */ }
   if (resp.status === 401) {
-    clearAuth();
+    if (path === '/api/v1/session') throw new Error(data?.msg || '认证失败');
     window.dispatchEvent(new Event("wrs-unauthorized"));
     throw new Error('需要登录');
   }

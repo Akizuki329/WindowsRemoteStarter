@@ -26,6 +26,9 @@ async function loadVersion() {
   }
 }
 function showLogin() {
+  closeModal();
+  hostsEl.replaceChildren();
+  formState = null;
   loginCard.hidden = false;
   mainSection.hidden = true;
   userInfo.textContent = '';
@@ -50,7 +53,7 @@ async function refreshNASUpdate() {
   clearTimeout(nasUpdateTimer);
   try {
     const { state } = await api('/api/v1/nas/update', { cache: 'no-store' });
-    if (!getAuth()) return;
+    if (mainSection.hidden) return;
     nasUpdateBtn.hidden = state === 'disabled';
     nasUpdateBtn.disabled = state === 'running';
     const messages = {
@@ -73,7 +76,7 @@ async function refreshNASUpdate() {
     // The HTTPS listener is briefly unavailable during a version switch.
     if (nasUpdating) nasUpdateStatus.textContent = '等待 NAS 服务重新连接…';
   }
-  if (nasUpdating && getAuth()) nasUpdateTimer = setTimeout(refreshNASUpdate, 3000);
+  if (nasUpdating && !mainSection.hidden) nasUpdateTimer = setTimeout(refreshNASUpdate, 3000);
 }
 
 nasUpdateBtn.onclick = () => showModal({
@@ -276,6 +279,7 @@ function renderHosts(hosts) {
         <a class="btn" data-desktop hidden href="/desktop.html?mac=${encodeURIComponent(h.mac)}">远程桌面</a>
         <button class="btn btn-primary" data-wake="${escapeHtml(h.mac)}">亮机</button>
         <button class="btn" data-host-update>更新 Windows 客户端</button>
+        <button class="btn" data-schedule="${escapeHtml(h.mac)}">定时任务</button>
         <button class="btn" data-hooks="${escapeHtml(h.mac)}">Hook 脚本</button>
         <button class="btn" data-shutdown="${escapeHtml(h.mac)}">关机</button>
         <button class="btn" data-stop="${escapeHtml(h.mac)}" title="让主机上的 WRS 服务整体退出（正常停止，不会自动重启）">⏹ 急停</button>
@@ -289,6 +293,9 @@ function renderHosts(hosts) {
         <input class="login-pass" type="password" placeholder="密码" autocomplete="current-password">
         <label class="remember" title="凭据保存在本浏览器本地，请勿在公用电脑使用">
           <input type="checkbox" class="login-remember" checked> 记住
+        </label>
+        <label class="remember" title="登录成功后，在 NAS 加密保存此主机的账号和密码供定时任务使用">
+          <input type="checkbox" class="save-hooks"> 授权 NAS 自动登录
         </label>
         <button class="btn btn-primary" type="submit">登录</button>
         <span class="login-result"></span>
@@ -317,6 +324,9 @@ function bindEvents() {
   });
   hostsEl.querySelectorAll('[data-host-update]').forEach(btn => {
     btn.onclick = () => hostUpdate(btn);
+  });
+  hostsEl.querySelectorAll('[data-schedule]').forEach(btn => {
+    btn.onclick = () => editSchedules(btn.dataset.schedule);
   });
   hostsEl.querySelectorAll('[data-hooks]').forEach(btn => {
     btn.onclick = async () => {
@@ -389,7 +399,7 @@ async function hostUpdate(btn) {
   async function monitor() {
     btn.disabled = true;
     try {
-      for (let i = 0; i < 180 && card.isConnected && getAuth(); i++) {
+      for (let i = 0; i < 180 && card.isConnected && !mainSection.hidden; i++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
         try {
           const data = await api(url, {cache: 'no-store'});
@@ -478,8 +488,9 @@ async function submitLogin(mac, form) {
   try {
     const data = await api(`/api/v1/hosts/${encodeURIComponent(mac)}/password`, {
       method: 'POST',
-      body: JSON.stringify({ username: user, password: pass }),
+      body: JSON.stringify({ username: user, password: pass, save_for_hooks: form.querySelector('.save-hooks').checked }),
     });
+    form.querySelector('.save-hooks').checked = false;
     if (remember) {
       saveCred(mac, user, pass);
     } else {
@@ -628,49 +639,83 @@ async function refreshHostProbe(mac, btn) {
 }
 
 // ==================== 登录/登出 ====================
+
+async function editSchedules(mac) {
+  const base = '/api/v1/hosts/' + encodeURIComponent(mac);
+  const url = base + '/schedules';
+  const days = '日一二三四五六'.split('');
+  try {
+    const {tasks, ready} = await api(url);
+    const rows = tasks.map(t => {
+      const repeat = t.days === 127 ? '每天' : '周' + days.filter((_,i) => t.days & (1<<i)).join('、');
+      return `<div class="task-row"><strong>${escapeHtml(t.name)}</strong> · ${repeat} ${escapeHtml(t.at)}
+        <button class="btn" data-remove="${escapeHtml(t.id)}">删除</button>
+        <div class="muted">${escapeHtml(t.last + ' ' + (t.result || '尚未执行'))}</div></div>`;
+    }).join('');
+    showModal({
+      title: '定时 Hook · 北京时间',
+      bodyHTML: `<div class="schedule">
+        <div class="muted">${ready ? '已保存自动登录凭据 <button class="btn" data-remove="credential">清除凭据</button>' :
+        '未保存凭据。请在 Windows 未登录时勾选“授权 NAS 自动登录”并成功登录一次。已有会话可直接运行。'}</div>
+        ${rows || '<div>暂无定时任务</div>'}
+        <label>Hook 名称<input id="taskName" list="hookOptions" placeholder="可手动输入完整脚本名"><datalist id="hookOptions"></datalist></label>
+        <label>执行时间<input id="taskTime" type="time" value="08:00"></label>
+        <div>每周 ${days.map((d,i)=>`<label><input type="checkbox" value="${1<<i}" checked>${d}</label>`).join(' ')}</div>
+        </div>`,
+      danger: false, confirmText: '添加任务',
+      onConfirm: async () => {
+        const name = modalBody.querySelector('#taskName').value.trim();
+        const at = modalBody.querySelector('#taskTime').value;
+        const days = [...modalBody.querySelectorAll('input:checked')].reduce((v,el)=>v|Number(el.value),0);
+        try {
+          await api(url, {method:'POST', body: JSON.stringify({name,at,days})});
+          showToast('定时任务已添加','ok');
+          editSchedules(mac);
+        } catch (e) { showToast(e.message,'err'); }
+      }
+    });
+    modalBody.querySelectorAll('[data-remove]').forEach(btn => {
+      btn.onclick = async () => {
+        if (!confirm(btn.dataset.remove === 'credential' ? '清除此主机在 NAS 保存的自动登录凭据？' : '删除这条定时任务？')) return;
+        try {
+          await api(url + '/' + btn.dataset.remove, {method:'DELETE'});
+          editSchedules(mac);
+        } catch(e) { showToast(e.message,'err'); }
+      };
+    });
+    const options = modalBody.querySelector('#hookOptions');
+    const {hooks} = await api(base + '/hooks').catch(()=>({hooks:[]}));
+    for (const name of hooks || []) options.append(new Option(name,name));
+  } catch(e) { showToast(e.message,'err'); }
+}
+
 loginForm.onsubmit = async ev => {
   ev.preventDefault();
-  const user = document.getElementById('loginUser').value.trim();
-  const pass = document.getElementById('loginPass').value;
+  const username = document.getElementById('loginUser').value.trim();
+  const password = document.getElementById('loginPass').value;
+  const remember = document.getElementById('rememberDevice').checked;
   loginError.hidden = true;
-  setAuth(user, pass);
   try {
-    await api('/api/v1/hosts');
-  } catch (e) {
-    clearAuth();
+    await api('/api/v1/session', {method:'POST',body:JSON.stringify({username,password,remember})});
+    loginForm.reset();
+    showMain(username);
+  } catch(e) {
     loginError.textContent = '登录失败：' + e.message;
     loginError.hidden = false;
-    return;
   }
-
-  if (window.PasswordCredential && navigator.credentials?.store) {
-    try {
-      const credential = new PasswordCredential({ id: user, password: pass });
-      const saving = navigator.credentials.store(credential);
-      showMain(user);
-      // 用户关闭保存提示也不影响已建立的会话。
-      saving.catch(() => {});
-      return;
-    } catch (_) { /* 使用浏览器的表单提交识别 */ }
-  }
-  // 切换文档，让依赖页面跳转的密码管理器识别成功登录。
-  window.location.reload();
 };
 
-logoutBtn.onclick = () => {
-  clearAuth();
-  showLogin();
+logoutBtn.onclick = async () => {
+  try {
+    await api('/api/v1/session', {method:'DELETE'});
+    location.replace('/');
+  } catch(e) { showToast(e.message,'err'); }
 };
 
-// ==================== 启动 ====================
 (async function boot() {
   loadVersion();
-  const auth = getAuth();
-  if (!auth) { showLogin(); return; }
   try {
-    await api('/api/v1/hosts');
-    showMain(decodeAuthUser(auth));
-  } catch (_) {
-    showLogin();
-  }
+    const {user} = await api('/api/v1/hosts', {cache:'no-store'});
+    showMain(user);
+  } catch (_) { showLogin(); }
 })();

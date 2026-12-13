@@ -11,6 +11,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,10 +28,20 @@ import (
 // 默认证书目录（容器内路径）。
 const defaultCertDir = "/certs"
 
+// SessionBinding remains stable when startup regenerates the bcrypt salt.
+func (c *Config) SessionBinding(user string) [32]byte {
+	if user == c.envUser && c.envUser != "" {
+		return c.envBinding
+	}
+	return sha256.Sum256([]byte(c.Auth.Users[user]))
+}
+
 // Config NAS 服务配置。
 type Config struct {
-	Desktop DesktopConfig `yaml:"desktop,omitempty"`
-	Server  struct {
+	envUser    string
+	envBinding [32]byte
+	Desktop    DesktopConfig `yaml:"desktop,omitempty"`
+	Server     struct {
 		Listen  string `yaml:"listen"`   // HTTPS 监听地址（管理端口：前端/enroll/管理接口）
 		TLSCert string `yaml:"tls_cert"` // 服务器证书（WRS 自签，供主机端口使用；管理端口在 LE 启用时被覆盖）
 		TLSKey  string `yaml:"tls_key"`  // 服务器私钥
@@ -204,6 +215,8 @@ func (c *Config) applyAuthEnv() error {
 		if err != nil {
 			return fmt.Errorf("生成管理员密码哈希失败: %w", err)
 		}
+		c.envUser = user
+		c.envBinding = sha256.Sum256([]byte(password))
 		c.Auth.Users[user] = string(digest)
 		log.Printf("已根据 WRS_ADMIN_PASSWORD 为管理员 %q 生成 bcrypt 哈希（明文不会写入磁盘）", user)
 		return nil

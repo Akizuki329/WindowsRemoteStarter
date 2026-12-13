@@ -1,5 +1,5 @@
 // Package api 提供 HTTPS REST 接口与前端静态页托管。
-// 主机侧接口使用 mTLS（客户端证书）认证身份；前端接口使用 Basic Auth。
+// 主机侧接口使用 mTLS（客户端证书）认证身份；前端接口使用会话 Cookie 或 Basic Auth。
 package api
 
 import (
@@ -49,6 +49,8 @@ type cmdResult struct {
 
 // Server 聚合各依赖并暴露 HTTP 处理器。
 type Server struct {
+	loginLocks  sync.Map // MAC -> *sync.Mutex，串行处理手动下发、补发和自动登录
+	store       *privateStore
 	dialDesktop desktop.DialContext
 	desktops    desktopSessions
 	identityMu  sync.RWMutex
@@ -82,7 +84,12 @@ func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
 	if err != nil {
 		return nil, err
 	}
+	store, err := openStore(cfg.StateFile, cfg.Server.TLSKey)
+	if err != nil {
+		return nil, fmt.Errorf("加载 NAS 私有状态: %w", err)
+	}
 	return &Server{
+		store:       store,
 		dialDesktop: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
 		cfg:         cfg,
 		desktops:    desktopSessions{sessions: make(map[string]*desktopSession)},
@@ -126,6 +133,11 @@ func (s *Server) FrontHandler() http.Handler {
 	mux.Handle("POST /api/v1/hosts/{mac}/refresh", s.basicAuth(http.HandlerFunc(s.handleRefreshHost)))
 	mux.Handle("GET /api/v1/hosts/{mac}/status", s.basicAuth(http.HandlerFunc(s.handleStatus)))
 
+	mux.HandleFunc("POST /api/v1/session", s.login)
+	mux.HandleFunc("DELETE /api/v1/session", s.logout)
+	for _, pattern := range []string{"GET /api/v1/hosts/{mac}/schedules", "POST /api/v1/hosts/{mac}/schedules", "DELETE /api/v1/hosts/{mac}/schedules/{id}"} {
+		mux.Handle(pattern, s.basicAuth(http.HandlerFunc(s.schedules)))
+	}
 	s.desktopRoutes(mux)
 	s.updateRoutes(mux, os.Getenv("WRS_UPDATE_DIR"))
 
@@ -179,6 +191,9 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	ctx, cancelScheduler := context.WithCancel(ctx)
+	defer cancelScheduler()
+	go s.scheduleLoop(ctx)
 	defer s.closeDesktops("")
 	errCh := make(chan error, 2)
 	go func() {
@@ -228,6 +243,16 @@ func (s *Server) requireHostCert(r *http.Request) (string, error) {
 // basicAuth 中间件：校验 Basic Auth（bcrypt 哈希比对）。
 func (s *Server) basicAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-WRS") == "1" {
+			user := s.sessionUser(r)
+			if user == "" {
+				writeErr(w, 401, codeBadParam, "需要登录")
+				return
+			}
+			r.SetBasicAuth(user, "")
+			next.ServeHTTP(w, r)
+			return
+		}
 		user, pass, ok := r.BasicAuth()
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="WRS"`)

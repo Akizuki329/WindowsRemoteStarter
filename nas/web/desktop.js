@@ -31,7 +31,7 @@ function end(message) {
 
 function release() {
   if (sessionPath) fetch(sessionPath, {method:'DELETE', keepalive:true,
-    headers:{Authorization:'Basic ' + getAuth()}}).catch(() => {});
+    headers:{'X-WRS':'1'}}).catch(() => {});
 }
 el('disconnect').onclick = () => { release(); end('已取消连接'); };
 el('retry').onclick = () => location.reload();
@@ -151,7 +151,7 @@ el('credentials').onsubmit = async e => {
 };
 
 (async () => {
-  if (!getAuth()) { location.replace('/'); return; }
+
   try {
     const session = await api('/api/v1/hosts/' + encodeURIComponent(mac) + '/desktop/sessions',
       {method:'POST', body:JSON.stringify({key:crypto.randomUUID()})});

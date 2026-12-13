@@ -342,10 +342,27 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 			kept = append(kept, entry)
 		}
 	}
+	p := s.store
+	p.Lock()
+	delete(p.attempts, mac)
+	err := p.change(func(d *privateData) {
+		delete(d.Credentials, mac)
+		for id, t := range d.Tasks {
+			if t.MAC == mac {
+				delete(d.Tasks, id)
+			}
+		}
+	})
+	p.Unlock()
+	if err != nil {
+		writeErr(w, 500, codeBadParam, "清除定时任务失败")
+		return
+	}
 	if err := s.saveStateLocked(kept); err != nil {
 		writeErr(w, http.StatusInternalServerError, codeBadParam, "删除绑定未能保存")
 		return
 	}
+	s.loginLocks.Delete(mac)
 	s.reg.Remove(mac)
 	s.closeDesktops(mac)
 	s.queue.Delete(mac) // 配套清理该主机的暂存密码（清零销毁）
@@ -362,7 +379,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
 			available[h.MAC] = true
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hosts": hosts, "desktop_hosts": available})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user, "hosts": hosts, "desktop_hosts": available})
 }
 
 // handleWake 发送 WOL 亮机命令。

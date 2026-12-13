@@ -46,7 +46,11 @@ func (s *Server) saveStateLocked(entries []registry.PersistedEntry) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".hosts-")
+	return atomicSave(path, data)
+}
+
+func atomicSave(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".wrs-")
 	if err != nil {
 		return err
 	}

@@ -30,6 +30,10 @@ func New(ttl time.Duration) *Queue {
 
 // Set 暂存密码；覆盖旧值时旧密码立即清零。返回条目（可再调整 ExpireAt）。
 func (q *Queue) Set(mac, cmdID, username string, password []byte) *Pending {
+	return q.SetUntil(mac, cmdID, username, password, time.Now().Add(q.ttl))
+}
+
+func (q *Queue) SetUntil(mac, cmdID, username string, password []byte, until time.Time) *Pending {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if old, ok := q.m[mac]; ok {
@@ -39,7 +43,7 @@ func (q *Queue) Set(mac, cmdID, username string, password []byte) *Pending {
 		CmdID:    cmdID,
 		Username: username,
 		Password: password,
-		ExpireAt: time.Now().Add(q.ttl),
+		ExpireAt: until,
 	}
 	q.m[mac] = p
 	return p
@@ -80,4 +84,9 @@ func (q *Queue) Cleanup(now time.Time) []string {
 		}
 	}
 	return expired
+}
+func (q *Queue) Has(mac string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.m[mac] != nil
 }

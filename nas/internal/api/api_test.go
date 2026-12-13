@@ -30,6 +30,7 @@ import (
 const testMAC = "aa:bb:cc:dd:ee:ff"
 
 type testEnv struct {
+	server    *Server
 	stateFile string
 	front     *httptest.Server // 管理端口（前端/enroll/管理接口）
 	host      *httptest.Server // 主机端口（register/heartbeat，mTLS 强制）
@@ -128,7 +129,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	reg.Bind(testMAC, keyID(leaf.RawSubjectPublicKeyInfo))
-	return &testEnv{stateFile: cfg.StateFile, front: ts, host: hts, ca: mini, noCert: noCert, hostCli: hostCli}
+	return &testEnv{server: s, stateFile: cfg.StateFile, front: ts, host: hts, ca: mini, noCert: noCert, hostCli: hostCli}
 }
 
 // doReq 发起请求，返回响应与原始 body。
@@ -399,6 +400,14 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	states := make(chan string, 1)
 	host := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/password":
+			var msg pusher.PasswordMessage
+			if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Password != "win-secret" {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(pusher.AckMessage{CmdID: msg.CmdID})
+			return
 		case "/api/v1/update/status":
 			_ = json.NewEncoder(w).Encode(map[string]string{"state": "idle", "version": "V1.4-test"})
 			return
@@ -509,5 +518,90 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || result.State != "online" || result.LoginState != state {
 			t.Fatalf("refresh with %s = %d: %s", state, resp.StatusCode, raw)
 		}
+	}
+
+	s := env.server
+	url := env.front.URL + "/api/v1/hosts/" + testMAC + "/schedules"
+	input := map[string]any{"name": "backup.ps1", "at": "08:30", "days": 2}
+	resp, raw = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", input)
+	var result struct{ Tasks []task }
+	if resp.StatusCode != 200 || json.Unmarshal(raw, &result) != nil || len(result.Tasks) != 1 {
+		t.Fatalf("create: %s", raw)
+	}
+	resp, _ = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", input)
+	if resp.StatusCode != 409 {
+		t.Fatal("duplicate accepted")
+	}
+	id := result.Tasks[0].ID
+	p := s.store
+	now := time.Date(2026, 12, 14, 8, 30, 0, 0, beijing)
+	s.tick(t.Context(), now.AddDate(0, 0, -1))
+	if p.Tasks[id].Last != "" {
+		t.Fatal("wrong weekday")
+	}
+	states <- "logged_in"
+	s.tick(t.Context(), now)
+	for end := time.Now().Add(3 * time.Second); ; {
+		p.Lock()
+		busy := p.busy[testMAC]
+		p.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("schedule stalled")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if p.Tasks[id].Result != "已启动" {
+		t.Fatal(p.Tasks[id])
+	}
+	s.tick(t.Context(), now.Add(30*time.Second))
+	p.Lock()
+	busy := p.busy[testMAC]
+	p.Unlock()
+	if busy {
+		t.Fatal("duplicate dispatch")
+	}
+
+	v := p.Tasks[id]
+	v.Result = pending
+	p.Tasks[id] = v
+	states <- "logged_out"
+	resp, raw = doReq(t, env.noCert, "POST", env.front.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass", map[string]any{"username": "win", "password": "win-secret", "save_for_hooks": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("manual delivery: %s", raw)
+	}
+	p.Lock()
+	_, saved := p.Credentials[testMAC]
+	p.Unlock()
+	if saved {
+		t.Fatal("ACK promoted to login success")
+	}
+	states <- "logged_in"
+	for end := time.Now().Add(5 * time.Second); ; {
+		p.Lock()
+		cred := p.Credentials[testMAC]
+		p.Unlock()
+		if cred.Pass == "win-secret" {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("credential not saved")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sent, woke := false, false
+	states <- "logged_out"
+	if got := s.step(t.Context(), testMAC, []task{v}, &sent, &woke); got != "" || !sent {
+		t.Fatalf("send: %s", got)
+	}
+	states <- "login_failed"
+	if got := s.step(t.Context(), testMAC, []task{v}, &sent, &woke); got != "Windows 登录失败" {
+		t.Fatalf("failure: %s", got)
+	}
+	resp, _ = doReq(t, env.noCert, "DELETE", url+"/"+id, "admin", "admin-pass", nil)
+	if resp.StatusCode != 200 || len(p.Tasks) != 0 {
+		t.Fatal("delete")
 	}
 }
