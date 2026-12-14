@@ -1,4 +1,4 @@
-// WRS — GUI 更新：与 NAS 版本比对（NAS 为准），从 GitHub 最新 Release 下载 Windows 包，
+// WRS — GUI 更新：与 NAS 版本比对（NAS 为准），从 NAS 下载 Windows 包，
 // 并以独立的更新进程完成文件替换后重新拉起管理工具。
 #pragma once
 
@@ -18,23 +18,8 @@ struct NasCheck {
 };
 NasCheck CheckNas(const std::string& nasUrl);
 
-struct Release {
-    bool        ok = false;
-    std::string error;
-    std::string tag;                 // tag_name, expected "V1.5"
-    std::string pageUrl;             // html_url of the release
-    std::string assetName;           // chosen Windows package (empty when none)
-    std::string assetUrl;            // browser_download_url
-    uint64_t    assetSize = 0;
-};
-Release FetchLatestRelease();
-
 // %TEMP%\WRSUpdate (created): downloaded package, updater copy, extraction staging.
 std::wstring WorkDirectory();
-
-// Download the chosen asset into `dir`; savedPath receives the final file path.
-bool DownloadAsset(const Release& rel, const std::wstring& dir, std::wstring& savedPath,
-                   std::string& err, const std::function<bool(uint64_t, uint64_t)>& onProgress);
 
 // Directory containing the running WRSHostManager.exe (no trailing backslash).
 std::wstring InstallDirectory();

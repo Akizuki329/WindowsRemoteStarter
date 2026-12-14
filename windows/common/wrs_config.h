@@ -11,6 +11,7 @@ struct Config {
     std::string nas_url = "https://nas.local:8443";  // management port (frontend/enroll)
     std::string adapter_mac;
     std::string nas_lan_ip;
+    int         nas_lan_port = 0; // 0 keeps the management URL port
     std::vector<std::string> hooks;
     std::map<std::string, std::string> hookHashes;
     int         nas_host_port = 8444;                // NAS host mTLS port (register/heartbeat)

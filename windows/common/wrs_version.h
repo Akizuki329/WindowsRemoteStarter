@@ -1,5 +1,5 @@
 // WRS — build version of the Windows binaries.
-// Release (V1.x) comes from <repo>/__version__, commit from git; both are baked in by
+// Release (V1.x) comes from <repo>/windows/__version__, commit from git; both are baked in by
 // windows/cmake/version.cmake at build time (generated header wrs_version_gen.h).
 #pragma once
 
@@ -14,7 +14,7 @@ std::string Full();      // "V1.3-20f3c58" (or "V1.3" without commit)
 // Release part of a full version string: "V1.3-20f3c58" -> "V1.3".
 std::string ReleaseOf(const std::string& full);
 
-// Compare a GitHub release tag with the release part of a build version.
+// Compare a release tag with the release part of a build version.
 bool SameRelease(const std::string& a, const std::string& b);
 
 } // namespace wrs::version

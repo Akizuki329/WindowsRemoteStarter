@@ -301,3 +301,13 @@ section.card { margin-bottom: 16px; }
 .schedule label { white-space:nowrap; }
 .task-row { padding:8px 0; border-bottom:1px solid #8885; }
 .task-row button { float:right; }
+
+@media (pointer: coarse), (max-width: 640px) {
+  /* Keep focused fields at the iOS zoom threshold without disabling pinch zoom. */
+  form input:not([type=checkbox]):not([type=radio]), form select, form textarea,
+  .schedule input:not([type=checkbox]), .schedule select { font-size: 16px; }
+  .modal-card { max-height: 92dvh; overflow-y: auto; }
+  .schedule { grid-template-columns: minmax(0, 1fr); max-height: 60dvh; }
+  .schedule label { white-space: normal; }
+  .schedule input, .schedule select { min-width: 0; max-width: 100%; }
+}

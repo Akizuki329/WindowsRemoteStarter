@@ -1,19 +1,20 @@
 param(
-    [switch]$AllowUnsigned
+    [switch]$AllowUnsigned,
+    [string]$BuildDirectory
 )
 
 $ErrorActionPreference = 'Stop'
-$windows = (Resolve-Path "$PSScriptRoot\..").Path
-$root = Split-Path $windows
-$build = Join-Path $windows 'build\out'
+$windows = [IO.Directory]::GetParent($PSScriptRoot).FullName
+$root = [IO.Directory]::GetParent($windows).FullName
+$build = if ($BuildDirectory) { $BuildDirectory } else { Join-Path $windows 'build\out' }
 $release = Join-Path $build 'Release'
 $dist = Join-Path $root 'dist'
 
-# Same source as cmake/version.cmake and nas/Dockerfile, so the zip name always matches the binaries.
-$versionFile = Join-Path $root '__version__'
+# Windows releases are independent of the NAS build.
+$versionFile = Join-Path $windows '__version__'
 if (-not (Test-Path -LiteralPath $versionFile)) { throw "Version file not found: $versionFile" }
 $Version = ([string](Get-Content -LiteralPath $versionFile -Raw)).Trim()
-if ($Version -notmatch '^v?[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$') {
+if ($Version -cnotmatch '^V[0-9]+(?:\.[0-9]+)+$') {
     throw "Invalid version '$Version' in $versionFile (expected e.g. V1.4)."
 }
 Write-Host "Packaging WRS Windows $Version"
@@ -24,6 +25,14 @@ cmake -S $windows -B $build -G 'Visual Studio 17 2022' -A x64
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 cmake --build $build --config Release --clean-first --target WRSHostService WRSHostManager WRSProvider
 if ($LASTEXITCODE -ne 0) { throw 'Windows Release build failed.' }
+
+# Use the exact version compiled into the binaries, even if HEAD changes afterwards.
+$header = Get-Content -LiteralPath (Join-Path $build 'generated\wrs_version_gen.h') -Raw
+if ($header -cnotmatch '(?m)^#define WRS_VERSION\s+"(V[0-9.]+-[0-9a-f]{7})"' -or
+    $Matches[1].Split('-')[0] -cne $Version) {
+    throw 'A release build needs a Git commit and matching Windows version.'
+}
+$Version = $Matches[1]
 
 $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
     (Join-Path $release 'wrs-codesign.cer')

@@ -33,19 +33,11 @@ try {
         Stop-Service $service
         Restore-Previous
     }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $api = 'https://api.github.com/repos/Akizuki329/WindowsRemoteStarter/releases/latest'
-    $release = Invoke-RestMethod -Uri $api -TimeoutSec 30 -UserAgent WRS-Updater
-    if ($release.tag_name -notmatch '^v([0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9.-]+)?)$') {
-        throw 'Unexpected release tag.'
-    }
-    $name = 'WRS-windows-v' + $Matches[1] + '.zip'
-    if (@($release.assets | Where-Object name -ceq $name).Count -ne 1) {
-        throw "Missing release asset $name."
-    }
-    $url = 'https://github.com/Akizuki329/WindowsRemoteStarter/releases/download/' + $release.tag_name + '/' + $name
     $zip = Join-Path $work 'release.zip'
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 300 -UserAgent WRS-Updater
+    $releaseVersion = & (Join-Path $dir 'WRSHostService.exe') --download-update $zip
+    if ($LASTEXITCODE -ne 0 -or $releaseVersion -cnotmatch '^V[0-9]+(?:\.[0-9]+)+-[0-9a-f]{7}$') {
+        throw 'Failed to download Windows package from NAS.'
+    }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -67,7 +59,7 @@ try {
         throw 'Release manifest signature does not match the installed publisher.'
     }
     $metadata = Import-PowerShellDataFile -LiteralPath $manifest
-    if ($metadata.Version -ne $release.tag_name) { throw 'Release tag and signed manifest differ.' }
+    if ($metadata.Version -cne $releaseVersion) { throw 'Release tag and signed manifest differ.' }
     $changed = @()
     foreach ($file in $files) {
         $expected = $metadata.Hashes[$file]

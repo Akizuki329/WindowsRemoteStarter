@@ -25,28 +25,6 @@ constexpr wchar_t kManagerExe[] = L"WRSHostManager.exe";
 constexpr wchar_t kUpdaterExe[] = L"WRSUpdater.exe";   // temp copy of the manager
 constexpr const wchar_t* kRuntimeDlls[] = { L"libcrypto-3-x64.dll", L"libssl-3-x64.dll" };
 
-bool EndsWith(const std::string& s, const char* suffix) {
-    std::string suf(suffix);
-    return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
-}
-
-// Rank release assets: the Windows package is a zip (docs/windows-build-deploy.md §3);
-// installers come next; checksums and notes are never downloaded.
-int AssetScore(std::string name) {
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    for (const char* skip : {".sha256", ".sha1", ".md5", ".txt", ".md", ".sig", ".asc", ".json"})
-        if (EndsWith(name, skip)) return 0;
-    if (EndsWith(name, ".zip")) return 3;
-    if (EndsWith(name, ".exe") || EndsWith(name, ".msi") || EndsWith(name, ".7z")) return 2;
-    return 1;
-}
-
-std::string Str(const json::Value& v, const char* key) {
-    const json::Value* p = v.find(key);
-    return p && p->isString() ? p->asString() : std::string();
-}
-
 std::wstring SelfPath() {
     wchar_t self[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -145,41 +123,6 @@ NasCheck CheckNas(const std::string& nasUrl) {
     return c;
 }
 
-Release FetchLatestRelease() {
-    Release rel;
-    http::Response r = http::GetPublic(kGitHubLatestReleaseApi, 15000);
-    if (!r.ok) { rel.error = r.error; return rel; }
-    if (r.status == 404) { rel.error = "GitHub 上还没有正式发布（releases/latest 返回 404）"; return rel; }
-    if (r.status == 403 || r.status == 429) { rel.error = "GitHub API 请求过于频繁，请稍后再试"; return rel; }
-    if (r.status != 200) { rel.error = "GitHub 返回 HTTP " + std::to_string(r.status); return rel; }
-
-    json::Value v;
-    std::string perr;
-    if (!json::Value::Parse(r.body, v, &perr)) { rel.error = "GitHub 响应解析失败: " + perr; return rel; }
-    rel.tag = Str(v, "tag_name");
-    rel.pageUrl = Str(v, "html_url");
-    if (rel.pageUrl.empty()) rel.pageUrl = kGitHubReleasesPage;
-    if (rel.tag.empty()) { rel.error = "GitHub 响应缺少 tag_name"; return rel; }
-
-    int best = 0;
-    if (const json::Value* assets = v.find("assets"); assets && assets->isArray()) {
-        for (size_t i = 0; i < assets->size(); ++i) {
-            const json::Value& a = (*assets)[i];
-            std::string name = Str(a, "name");
-            int score = AssetScore(name);
-            if (score <= best) continue;
-            best = score;
-            rel.assetName = name;
-            rel.assetUrl = Str(a, "browser_download_url");
-            const json::Value* size = a.find("size");
-            rel.assetSize = size && size->isNumber() ? static_cast<uint64_t>(size->asInt()) : 0;
-        }
-    }
-    if (rel.assetUrl.empty()) { rel.assetName.clear(); rel.assetSize = 0; }
-    rel.ok = true;
-    return rel;
-}
-
 std::wstring WorkDirectory() {
     wchar_t tmp[MAX_PATH] = {};
     DWORD n = GetTempPathW(MAX_PATH, tmp);
@@ -195,20 +138,6 @@ std::wstring InstallDirectory() {
     size_t slash = dir.find_last_of(L"\\/");
     if (slash != std::wstring::npos) dir.resize(slash);
     return dir;
-}
-
-bool DownloadAsset(const Release& rel, const std::wstring& dir, std::wstring& savedPath,
-                   std::string& err, const std::function<bool(uint64_t, uint64_t)>& onProgress) {
-    if (rel.assetUrl.empty()) { err = "发布中没有可下载的安装包"; return false; }
-    std::wstring name = Utf8ToWide(rel.assetName.empty() ? std::string("WRS-Windows.zip") : rel.assetName);
-    // Asset names come from the release feed: keep only a plain file name.
-    for (wchar_t& ch : name)
-        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'"' || ch == L'<' || ch == L'>' ||
-            ch == L'|' || ch == L'?' || ch == L'*' || ch < 32)
-            ch = L'_';
-    if (name.empty() || name == L"." || name == L"..") name = L"WRS-Windows.zip";
-    savedPath = dir + L"\\" + name;
-    return http::DownloadToFile(rel.assetUrl, savedPath, err, onProgress);
 }
 
 bool LaunchUpdater(const std::wstring& zipPath, const std::wstring& installDir,

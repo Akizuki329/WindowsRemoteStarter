@@ -30,6 +30,8 @@ Config Config::FromJson(const std::string& text, bool* ok) {
         return c;
     }
     if (auto* p = v.find("nas_lan_ip"); p && p->isString()) c.nas_lan_ip = p->asString();
+    if (auto* p = v.find("nas_lan_port"); p && p->isNumber() && p->asInt() > 0 && p->asInt() <= 65535)
+        c.nas_lan_port = static_cast<int>(p->asInt());
     if (auto* p = v.find("hooks"); p && p->isArray()) {
         for (size_t i = 0; i < p->size(); ++i)
             if ((*p)[i].isString()) c.hooks.push_back((*p)[i].asString());
@@ -79,6 +81,7 @@ std::string Config::ToJson() const {
     o.set("hook_hashes", hashes);
     o.set("adapter_mac", json::Value::StrVal(adapter_mac));
     o.set("nas_url", json::Value::StrVal(nas_url));
+    if (nas_lan_port) o.set("nas_lan_port", json::Value::IntVal(nas_lan_port));
     o.set("nas_host_port", json::Value::IntVal(nas_host_port));
     o.set("listen_port", json::Value::IntVal(listen_port));
     o.set("register_retry_s", json::Value::IntVal(register_retry_s));

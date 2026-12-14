@@ -126,6 +126,20 @@ func main() {
 		log.Fatalf("初始化 API 失败: %v", err)
 	}
 
+	refresh := make(chan os.Signal, 1)
+	signal.Notify(refresh, syscall.SIGHUP)
+	defer signal.Stop(refresh)
+	go func() {
+		for {
+			srv.RefreshWindows(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-refresh:
+			}
+		}
+	}()
+
 	// 后台维护：主机 TTL、亮机超时、暂存密码 TTL、下发结果清理
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)

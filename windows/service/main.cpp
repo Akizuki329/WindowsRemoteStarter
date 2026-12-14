@@ -4,6 +4,9 @@
 #include "wrs_util.h"
 #include "wrs_protocol.h"
 #include "wrs_version.h"
+#include "wrs_config.h"
+#include "wrs_http.h"
+#include <cstdio>
 
 #include <windows.h>
 
@@ -66,6 +69,19 @@ VOID WINAPI ServiceMain(DWORD, LPWSTR*) {
 } // namespace
 
 int wmain(int argc, wchar_t* argv[]) {
+    // Update-WRS.ps1 uses the same NAS transport and TLS checks as the GUI.
+    if (argc == 3 && wcscmp(argv[1], L"--download-update") == 0) {
+        wrs::Config cfg;
+        std::string build, error;
+        if (!cfg.Load()) return 1;
+        if (!wrs::http::NasVersion(cfg.nas_url, build, error) ||
+            !wrs::http::DownloadUpdate(cfg.nas_url, build, argv[2], error)) {
+            fprintf(stderr, "%s\n", error.c_str());
+            return 1;
+        }
+        puts(build.c_str());
+        return 0;
+    }
     // Optional debug switch: "WRSHostService.exe console" runs in the foreground.
     if (argc > 1 && wcscmp(argv[1], L"console") == 0) {
         wrs::SetLogFile(wrs::GetServiceLogPath());

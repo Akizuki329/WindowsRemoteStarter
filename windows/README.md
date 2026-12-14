@@ -6,7 +6,7 @@
 
 | 组件 | 文件 | 说明 |
 |---|---|---|
-| GUI 管理工具 | `WRSHostManager.exe` | 一键注册/卸载/启动/停止 Windows 服务；物理网卡选择；状态与日志展示；检查更新（与 NAS 版本比对，从 GitHub Release 下载新包） |
+| GUI 管理工具 | `WRSHostManager.exe` | 一键注册/卸载/启动/停止 Windows 服务；物理网卡选择；状态与日志展示；检查更新（与 NAS 版本比对，从 NAS 下载新包） |
 | Windows 服务 | `WRSHostService.exe` | Session 0 / LocalSystem 开机自启；证书申请→报备→心跳状态机；mTLS 反向监听；密码 DPAPI 驻留 + 命名管道 |
 | 凭据提供程序 | `WRSProvider.dll` | Winlogon 登录界面自动提交凭据（免密登录），从命名管道读取服务驻留的密码 |
 
@@ -27,8 +27,8 @@ windows/
 │   ├── wrs_json.h/.cpp      # 极简 JSON 解析与序列化（零依赖）
 │   ├── wrs_config.h/.cpp    # %ProgramData%\WRS\config.json 读写
 │   ├── wrs_crypto.h/.cpp    # OpenSSL：ECDSA 密钥 + CSR、链校验、PFX 导入证书库
-│   ├── wrs_http.h/.cpp      # WinHTTP HTTPS 客户端（NAS 普通/mTLS 请求 + GitHub 公网下载）
-│   └── wrs_version.h/.cpp   # 构建版本（<repo>/__version__ + git 短哈希，见 cmake/version.cmake）
+│   ├── wrs_http.h/.cpp      # WinHTTP HTTPS 客户端（NAS 普通/mTLS 请求 + NAS 包下载）
+│   └── wrs_version.h/.cpp   # 构建版本（<repo>/windows/__version__ + git 短哈希，见 cmake/version.cmake）
 ├── cmake/
 │   └── version.cmake        # 生成 wrs_version_gen.h（每次构建刷新）
 ├── shared/
@@ -46,13 +46,13 @@ windows/
 │   ├── pipe_client.h/.cpp   # 管道客户端 + DPAPI 解密
 │   └── WRSProvider.def      # 导出
 ├── scripts/
-│   ├── package.ps1          # 构建 + 验签 + 打分发 zip（版本取自 <repo>/__version__）
+│   ├── package.ps1          # 构建 + 验签 + 打分发 zip（版本取自 <repo>/windows/__version__）
 │   ├── sign.ps1             # 代码签名证书生成与签名
 │   └── cleanup.ps1          # 完全清理（模拟全新环境）
 └── gui/
     ├── main.cpp             # Win32 对话框与交互/线程
     ├── manager.h/.cpp       # Windows 服务管理
-    ├── updater.h/.cpp       # 自动更新：NAS 版本比对、GitHub Release 下载、--update 替换进程
+    ├── updater.h/.cpp       # 自动更新：NAS 版本比对、NAS 包下载、--update 替换进程
     ├── resource.h
     └── resources.rc
 ```
@@ -74,7 +74,7 @@ cmake --build build/out --config Release
 - `build/out/Release/WRSProvider.dll`（凭据提供程序）
 - `build/out/Release/libcrypto-3-x64.dll`（OpenSSL 运行时，服务/GUI/demo 依赖，CP 不依赖）
 
-打分发包：在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1`，不带版本参数。脚本自动读取 `__version__`，重新构建、校验签名并生成 `dist/WRS-windows-v<版本>.zip`，说明见根 `README.md`「打包 Windows 分发包」。
+打分发包：在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1`，不带版本参数。脚本自动读取 `windows/__version__`，重新构建、校验签名并生成 `dist/WRS-windows-v<版本>.zip`，说明见根 `README.md`「打包 Windows 分发包」。
 
 ## 物理网卡与证书注册
 
@@ -117,6 +117,7 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 ```json
 {
   "nas_url": "https://nas.local:8443",
+  "nas_lan_port": 8443,
   "nas_host_port": 8444,
   "listen_port": 15888,
   "register_retry_s": 3,
@@ -126,7 +127,7 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 }
 ```
 
-> `nas_url`（管理端口，默认 8443）用于证书申请；`nas_host_port`（主机 mTLS 端口，默认 8444）用于报备/心跳——对应 NAS 双端口架构。无任何密钥/令牌配置：主机身份完全由证书承载。
+> `nas_url`（管理端口，默认 8443）用于证书申请、版本查询和更新下载。填写 `nas_lan_ip` 后，可用 `nas_lan_port` 指定内网管理端口，留空时沿用 URL 端口；`nas_host_port`（主机 mTLS 端口，默认 8444）用于报备/心跳——对应 NAS 双端口架构。无任何密钥/令牌配置：主机身份完全由证书承载。
 
 ## 服务状态机
 
@@ -144,7 +145,7 @@ rundll32 "C:\Program Files\WRS\WRSProvider.dll",DllRegisterServer
 
 ## 版本与自动更新
 
-版本号 = 仓库根目录 `__version__`（`V1.x`）+ 构建时 git 短哈希，如 `V1.4-20f3c58`，显示在 GUI 标题栏与服务日志中。GUI 启动时自动提权（UAC），并在后台请求 NAS 的 `GET /api/v1/version`，只比较 `V1.x` 部分；不一致时标题栏提示「发现新版本」。点「立即更新」后：下载 GitHub 最新 Release 的 zip（公网请求走系统代理，与 NAS 通信逻辑分离）→ 记录并卸载服务 → 以管理员权限运行自身副本（`--update`）替换文件 → 以 `--restore` 重新拉起 GUI 并恢复服务状态。流程细节与发布约定见 `docs/windows-build-deploy.md` §3.1/§3.2。
+版本号 = `windows/__version__`（`V1.x`）+ 构建时 git 短哈希，如 `V1.4-20f3c58`，显示在 GUI 标题栏与服务日志中。GUI 启动时自动提权（UAC），并在后台请求 NAS 的 `GET /api/v1/version`，比较 `windows_version` 与本机完整版本；不一致时标题栏提示「发现新版本」。点「立即更新」后：下载 NAS 分发的 Windows ZIP→ 记录并卸载服务 → 以管理员权限运行自身副本（`--update`）替换文件 → 以 `--restore` 重新拉起 GUI 并恢复服务状态。流程细节与发布约定见 `docs/windows-build-deploy.md` §3.1/§3.2。
 
 ## 说明与注意事项
 

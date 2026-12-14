@@ -32,14 +32,6 @@ constexpr char kApiHealth[]       = "/healthz";
 constexpr char kApiVersion[]      = "/api/v1/version";   // NAS build version (no auth)
 constexpr char kApiReversePassword[] = "/api/v1/password";
 
-// ---- Self-update (GUI「检查更新」) ----
-// The NAS version is authoritative. When the local release differs from the NAS
-// release the GUI fetches the latest GitHub release and downloads its Windows package.
-constexpr char kGitHubLatestReleaseApi[] =
-    "https://api.github.com/repos/Akizuki329/WindowsRemoteStarter/releases/latest";
-constexpr char kGitHubReleasesPage[] =
-    "https://github.com/Akizuki329/WindowsRemoteStarter/releases/latest";
-
 // ---- NAS error codes (docs/https-api.md §6) ----
 constexpr int kErrHostUnknown      = 2001;
 constexpr int kErrClientCert       = 2002;

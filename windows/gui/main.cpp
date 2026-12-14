@@ -3,6 +3,7 @@
 #include "wrs_hook.h"
 #include "manager.h"
 #include "updater.h"
+#include "wrs_http.h"
 #include "wrs_config.h"
 #include "wrs_crypto.h"
 #include "wrs_protocol.h"
@@ -122,6 +123,15 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
         return false;
     }
     cfg.nas_url = wrs::WideToUtf8(DlgText(hwnd, IDC_NAS_URL));
+    const auto lanPort = DlgText(hwnd, IDC_NAS_LAN_PORT);
+    BOOL valid = FALSE;
+    const UINT value = GetDlgItemInt(hwnd, IDC_NAS_LAN_PORT, &valid, FALSE);
+    if (!lanPort.empty() && (!valid || !value || value > 65535 ||
+                             lanPort.find_first_not_of(L"0123456789") != std::wstring::npos)) {
+        AppendLog(hwnd, L"服务器内网管理端口请留空或填写 1–65535。");
+        return false;
+    }
+    cfg.nas_lan_port = lanPort.empty() ? 0 : static_cast<int>(value);
     int hostPort = _wtoi(DlgText(hwnd, IDC_NAS_HOST_PORT).c_str());
     if (hostPort > 0) cfg.nas_host_port = hostPort;
     int port = _wtoi(DlgText(hwnd, IDC_LISTEN_PORT).c_str());
@@ -134,7 +144,7 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
 }
 
 constexpr wchar_t kUrlTip[] = L"如果服务器使用 Let's Encrypt（LE）证书，请在此填写包含证书域名的 HTTPS 地址。";
-constexpr wchar_t kLanTip[] = L"如果服务器地址在内网可直接访问，此处无需填写。";
+constexpr wchar_t kLanTip[] = L"内网 IP 可留空。填写 IP 后，内网管理端口用于版本查询、证书申请和下载，留空沿用服务器地址的端口。";
 
 void AddTips(HWND hwnd) {
     HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
@@ -276,9 +286,9 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // ---------------------------------------------------------------------------
-// 更新流程（NAS 版本为准）
-//   启动：后台静默核对 NAS 版本，V1.x 不一致 → 标题栏 + 顶部状态行提示。
-//   点击更新：重新核对 → 下载 GitHub 最新 Release 的 zip → 记录服务状态 → 停止并卸载服务
+// 更新流程（NAS 上的 Windows 版本为准）
+//   启动：后台静默核对 NAS 上的 Windows 版本，V1.x 不一致 → 标题栏 + 顶部状态行提示。
+//   点击更新：重新核对 → 下载 NAS 上的 Windows 包 → 记录服务状态 → 停止并卸载服务
 //            → 以管理员拉起更新进程（本程序副本，--update）→ 本进程退出
 //            → 更新进程替换文件后以 --restore <state> 重新拉起本程序 → 恢复服务状态。
 // 网络操作在后台线程执行，结果经 WM_APP 消息回到对话框线程（lParam 为堆对象，接收方释放）。
@@ -296,7 +306,7 @@ std::wstring g_titleBase;         // "WRS 主机管理工具 V1.4-xxxx"
 struct UpdateOutcome {
     CheckMode mode = CheckMode::Startup;
     wrs::updater::NasCheck nas;
-    wrs::updater::Release release;   // only fetched in Update mode when releases differ
+    std::string nasUrl;
 };
 
 struct DownloadOutcome {
@@ -326,21 +336,17 @@ std::wstring FormatSize(uint64_t bytes) {
     return buf;
 }
 
-void OpenUrl(HWND hwnd, const std::string& url) {
-    ShellExecuteW(hwnd, L"open", wrs::Utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
 // Title bar + top status line reflect the last NAS comparison.
 void ShowVersionState(HWND hwnd, const wrs::updater::NasCheck& nas) {
     const std::wstring local = wrs::Utf8ToWide(nas.localVersion);
     std::wstring status, title = g_titleBase, button = L"检查更新";
     if (!nas.ok) {
-        status = L"版本 " + local + L"，NAS 版本核对失败：" + wrs::Utf8ToWide(nas.error);
+        status = L"版本 " + local + L"，NAS 上的 Windows 版本核对失败：" + wrs::Utf8ToWide(nas.error);
     } else if (nas.sameVersion) {
-        status = L"版本 " + local + L"，与 NAS 一致";
+        status = L"版本 " + local + L"，与 NAS 发布包一致";
     } else {
         const std::wstring remote = wrs::Utf8ToWide(nas.nasVersion);
-        status = L"版本 " + local + L"，NAS 为 " + remote + L"，请更新";
+        status = L"版本 " + local + L"，NAS 发布包为 " + remote + L"，请更新";
         title += L" — 发现新版本 " + remote;
         button = L"立即更新";
     }
@@ -359,29 +365,25 @@ void StartVersionCheck(HWND hwnd, const std::string& nasUrl, CheckMode mode) {
     if (g_updateBusy.exchange(true)) return;
     SetUpdateBusy(hwnd, true);
     SetDlgItemTextW(hwnd, IDC_UPDATE_STATUS,
-                    (L"版本 " + wrs::Utf8ToWide(wrs::version::Full()) + L"，正在核对 NAS 版本…").c_str());
+                    (L"版本 " + wrs::Utf8ToWide(wrs::version::Full()) + L"，正在核对 NAS 上的 Windows 版本…").c_str());
     if (mode == CheckMode::Update)
-        AppendLog(hwnd, L"正在核对 NAS 版本（" + wrs::Utf8ToWide(nasUrl) + L"）…");
+        AppendLog(hwnd, L"正在核对 NAS 上的 Windows 版本（" + wrs::Utf8ToWide(nasUrl) + L"）…");
     std::thread([hwnd, nasUrl, mode] {
         auto* out = new UpdateOutcome;
         out->mode = mode;
         out->nas = wrs::updater::CheckNas(nasUrl);
-        if (mode == CheckMode::Update && out->nas.ok && !out->nas.sameVersion) {
-            PostLog(hwnd, L"NAS 版本 " + wrs::Utf8ToWide(out->nas.nasVersion) +
-                              L" 与本机不一致，正在查询 GitHub 最新发布…");
-            out->release = wrs::updater::FetchLatestRelease();
-        }
+        out->nasUrl = nasUrl;
         PostOwned(hwnd, WM_APP_UPDATE_CHECKED, out);
     }).detach();
 }
 
-void StartDownload(HWND hwnd, wrs::updater::Release rel) {
-    std::wstring dir = wrs::updater::WorkDirectory();
-    AppendLog(hwnd, L"开始下载 " + wrs::Utf8ToWide(rel.assetName) + L"（" + FormatSize(rel.assetSize) + L"）…");
-    std::thread([hwnd, rel = std::move(rel), dir] {
+void StartDownload(HWND hwnd, std::string nasUrl, std::string version) {
+    AppendLog(hwnd, L"正在从 NAS 下载 Windows 更新包…");
+    std::thread([hwnd, nasUrl, version] {
         auto* out = new DownloadOutcome;
         int lastQuarter = 0;
-        out->ok = wrs::updater::DownloadAsset(rel, dir, out->path, out->error,
+        out->path = wrs::updater::WorkDirectory() + L"\\WRS-Windows.zip";
+        out->ok = wrs::http::DownloadUpdate(nasUrl, version, out->path, out->error,
             [&](uint64_t done, uint64_t total) {
                 int quarter = total ? static_cast<int>(done * 4 / total) : 0;
                 if (quarter > lastQuarter && quarter < 4) {
@@ -446,11 +448,10 @@ void HandOffToUpdater(HWND hwnd, const std::wstring& zipPath) {
 
 void OnUpdateChecked(HWND hwnd, std::unique_ptr<UpdateOutcome> out) {
     const auto& nas = out->nas;
-    const auto& rel = out->release;
     ShowVersionState(hwnd, nas);
     if (out->mode == CheckMode::Startup) {
         if (nas.ok && !nas.sameVersion)
-            AppendLog(hwnd, L"发现新版本：NAS 为 " + wrs::Utf8ToWide(nas.nasVersion) + L"，本机 " +
+            AppendLog(hwnd, L"发现新版本：NAS 发布包为 " + wrs::Utf8ToWide(nas.nasVersion) + L"，本机 " +
                                 wrs::Utf8ToWide(nas.localVersion) + L"。点击右上角「立即更新」。");
         SetUpdateBusy(hwnd, false);
         return;
@@ -459,69 +460,36 @@ void OnUpdateChecked(HWND hwnd, std::unique_ptr<UpdateOutcome> out) {
     const std::wstring local = wrs::Utf8ToWide(nas.localVersion);
     const std::wstring remote = wrs::Utf8ToWide(nas.nasVersion);
     if (!nas.ok) {
-        AppendLog(hwnd, L"查询 NAS 版本失败：" + wrs::Utf8ToWide(nas.error));
+        AppendLog(hwnd, L"查询 NAS 上的 Windows 版本失败：" + wrs::Utf8ToWide(nas.error));
         SetUpdateBusy(hwnd, false);
         return;
     }
     if (nas.sameVersion) {
-        AppendLog(hwnd, L"版本一致（本机 " + local + L"，NAS " + remote + L"），无需更新。");
+        AppendLog(hwnd, L"版本一致（本机 " + local + L"，NAS 发布包 " + remote + L"），无需更新。");
         SetUpdateBusy(hwnd, false);
         return;
     }
-    const std::wstring summary = L"NAS 版本 " + remote + L"，本机 " + local + L"。\n";
-    if (!rel.ok) {
-        AppendLog(hwnd, L"查询 GitHub 发布失败：" + wrs::Utf8ToWide(rel.error));
-        if (MessageBoxW(hwnd, (summary + L"无法获取 GitHub 发布信息：" + wrs::Utf8ToWide(rel.error) +
-                               L"\n\n是否打开发布页面手动下载？").c_str(),
-                        L"更新", MB_ICONWARNING | MB_YESNO) == IDYES)
-            OpenUrl(hwnd, wrs::kGitHubReleasesPage);
-        SetUpdateBusy(hwnd, false);
-        return;
-    }
-    const std::wstring tag = wrs::Utf8ToWide(rel.tag);
-    AppendLog(hwnd, L"GitHub 最新发布 " + tag +
-                        (rel.assetName.empty() ? std::wstring(L"（没有安装包附件）")
-                                               : L"：" + wrs::Utf8ToWide(rel.assetName) + L"（" + FormatSize(rel.assetSize) + L"）"));
-    if (wrs::version::SameRelease(rel.tag, nas.localVersion) &&
-        !wrs::version::SameRelease(rel.tag, nas.nasVersion)) {
-        MessageBoxW(hwnd, (summary + L"GitHub 最新发布仍是 " + tag +
-                           L"，与本机相同：与 NAS 对应的 Windows 包尚未发布到 GitHub。\n请发布后再更新。").c_str(),
-                    L"更新", MB_ICONINFORMATION);
-        SetUpdateBusy(hwnd, false);
-        return;
-    }
-    if (rel.assetName.empty()) {
-        if (MessageBoxW(hwnd, (summary + L"GitHub 发布 " + tag + L" 没有安装包附件。是否打开发布页面？").c_str(),
-                        L"更新", MB_ICONWARNING | MB_YESNO) == IDYES)
-            OpenUrl(hwnd, rel.pageUrl);
-        SetUpdateBusy(hwnd, false);
-        return;
-    }
+    const std::wstring summary = L"NAS 上的 Windows 版本 " + remote + L"，本机 " + local + L"。\n";
     if (!IsElevated()) {
         MessageBoxW(hwnd, L"更新需要管理员权限（停止/卸载并重新注册服务）。请以管理员身份重新运行本工具。",
                     L"更新", MB_ICONERROR);
         SetUpdateBusy(hwnd, false);
         return;
     }
-    std::wstring text = summary + L"GitHub 最新发布 " + tag + L"：" + wrs::Utf8ToWide(rel.assetName) +
-                        L"（" + FormatSize(rel.assetSize) + L"）。\n";
-    if (!wrs::version::SameRelease(rel.tag, nas.nasVersion))
-        text += L"注意：GitHub 发布与 NAS 版本不一致。\n";
+    std::wstring text = summary + L"将从 NAS 获取 Windows 更新包。";
     text += L"\n更新将自动完成：下载 → 停止并卸载服务 → 替换本目录文件 → 重新打开管理工具并恢复服务状态。\n是否继续？";
     if (MessageBoxW(hwnd, text.c_str(), L"更新", MB_ICONQUESTION | MB_YESNO) != IDYES) {
         AppendLog(hwnd, L"已取消更新。");
         SetUpdateBusy(hwnd, false);
         return;
     }
-    StartDownload(hwnd, rel);
+    StartDownload(hwnd, out->nasUrl, nas.nasVersion);
 }
 
 void OnDownloadDone(HWND hwnd, std::unique_ptr<DownloadOutcome> out) {
     if (!out->ok) {
         AppendLog(hwnd, L"下载失败：" + wrs::Utf8ToWide(out->error));
-        if (MessageBoxW(hwnd, (L"下载失败：" + wrs::Utf8ToWide(out->error) + L"\n\n是否打开发布页面手动下载？").c_str(),
-                        L"更新", MB_ICONWARNING | MB_YESNO) == IDYES)
-            OpenUrl(hwnd, wrs::kGitHubReleasesPage);
+        MessageBoxW(hwnd, (L"从 NAS 下载失败：" + wrs::Utf8ToWide(out->error)).c_str(), L"更新", MB_ICONWARNING);
         SetUpdateBusy(hwnd, false);
         return;
     }
@@ -553,6 +521,8 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         SetDlgItemTextW(hwnd, IDC_LAN_IP, wrs::Utf8ToWide(cfg.nas_lan_ip).c_str());
         LoadAdapters(hwnd, cfg.adapter_mac);
         SetDlgItemTextW(hwnd, IDC_NAS_URL, wrs::Utf8ToWide(cfg.nas_url).c_str());
+        if (cfg.nas_lan_port)
+            SetDlgItemTextW(hwnd, IDC_NAS_LAN_PORT, std::to_wstring(cfg.nas_lan_port).c_str());
         SetDlgItemTextW(hwnd, IDC_NAS_HOST_PORT, std::to_wstring(cfg.nas_host_port).c_str());
         SetDlgItemTextW(hwnd, IDC_LISTEN_PORT, std::to_wstring(cfg.listen_port).c_str());
 

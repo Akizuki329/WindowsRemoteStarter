@@ -11,7 +11,7 @@ endif()
 
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
-# Build version header: release from <repo>/__version__ (V1.x) + git short hash.
+# Build version header: release from <repo>/windows/__version__ (V1.x) + git short hash.
 # Generated at configure time (so IDEs see it) and refreshed on every build so the
 # commit hash follows HEAD; the header is only rewritten when its content changes.
 set(WRS_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -151,10 +151,13 @@ endforeach()
 # Code signing (self-signed test cert; run scripts/sign.ps1 -Setup once as admin).
 # Runs after every build and signs the distributable binaries; skips if no cert yet.
 foreach(tgt WRSHostService WRSHostManager WRSProvider)
+  add_dependencies(${tgt} wrs_version)
   add_custom_command(TARGET ${tgt} POST_BUILD
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass
       -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign.ps1"
       -Files "$<TARGET_FILE:${tgt}>"
+    COMMAND ${CMAKE_COMMAND} "-DHEADER=${WRS_VERSION_HEADER}" "-DBINARY=$<TARGET_FILE:${tgt}>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/versioned-copy.cmake"
     COMMENT "Signing ${tgt}"
   )
 endforeach()

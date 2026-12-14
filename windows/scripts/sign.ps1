@@ -30,7 +30,9 @@ if (-not $signtool) {
 if (-not $signtool) { Write-Error "signtool.exe not found (install Windows SDK)" }
 
 # ---- get or create the code-signing certificate ----
-$cert = Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue |
+# MSBuild may start Windows PowerShell without the Cert: drive.
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1" -ErrorAction Stop
+$cert = Get-ChildItem Cert:\CurrentUser\My -ErrorAction Stop |
         Where-Object { $_.Subject -eq "CN=$CertName" } |
         Select-Object -First 1
 

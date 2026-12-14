@@ -50,6 +50,7 @@ type cmdResult struct {
 
 // Server 聚合各依赖并暴露 HTTP 处理器。
 type Server struct {
+	windows     windowsCache
 	loginLocks  sync.Map // MAC -> *sync.Mutex，串行处理手动下发、补发和自动登录
 	store       *privateStore
 	dialDesktop desktop.DialContext
@@ -120,6 +121,7 @@ func (s *Server) FrontHandler() http.Handler {
 	// 主机证书申请（首次申请时主机尚无证书）
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /api/v1/version", s.handleVersion)
+	mux.HandleFunc("GET /api/v1/windows/{package}", s.windows.serve)
 	mux.HandleFunc("POST /api/v1/hosts/enroll", s.handleEnroll)
 
 	// 前端管理接口：Basic Auth
@@ -303,14 +305,15 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleVersion 返回 NAS 构建版本。版本以 NAS 为准：Windows 管理工具把本机版本与此比较，
-// 发布版本不一致时去 GitHub Release 获取最新安装包。
+// Only advertise Windows builds already available in memory.
 func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"version": version.String(),
-		"release": version.Release,
-		"commit":  version.Commit,
+		"ok":              true,
+		"windows_version": s.windows.version(),
+		"version":         version.String(),
+		"release":         version.Release,
+		"commit":          version.Commit,
 	})
 }
 

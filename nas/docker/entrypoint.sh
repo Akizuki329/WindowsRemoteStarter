@@ -117,6 +117,9 @@ while kill -0 "$server_pid" 2>/dev/null; do
                     server_pid=$!
                 fi
             fi
+        else
+            # No NAS rebuild, but a Windows release may have been published.
+            kill -HUP "$server_pid"
         fi
     elif [ "$?" -eq 2 ]; then
         result=git_failed

@@ -42,7 +42,7 @@
 | `WRS_ADMIN_USER` / `WRS_ADMIN_PASSWORD` | 前端登录账号；明文密码在容器启动时用 bcrypt 哈希，不落盘 |
 | `WRS_ADMIN_PASSWORD_HASH` | 可选，直接提供 bcrypt 哈希（与明文密码二选一） |
 | `WRS_SOURCE_REPO` / `WRS_SOURCE_REF` | 初次部署和网页更新的源码来源，默认 `https://github.com/Akizuki329/WindowsRemoteStarter.git` 的 `main` 分支。使用 NAS 可访问的可信 HTTPS Git 仓库 |
-| `WRS_UPDATE_PROXY` | 仅供首次 Git clone 和网页 Git fetch 使用的转发代理。留空直连；代理在 NAS 本机时可填 `http://127.0.0.1:7890` |
+| `WRS_UPDATE_PROXY` | 供 Git 克隆、拉取及 NAS 下载 Windows 发布包使用的转发代理。留空直连；代理在 NAS 本机时可填 `http://127.0.0.1:7890` |
 | `WRS_GOPROXY` | 首次构建和网页更新使用的 Go 模块代理，默认 `https://goproxy.cn,direct`，可改为 `https://proxy.golang.org,direct` |
 | `WRS_NAS_IP` / `WRS_NAS_HOST` | NAS 的局域网 IP / 域名，写入证书 SAN（浏览器与 Windows 主机都用它访问） |
 | `WRS_CERT_DIR` | 证书目录（默认 `/certs`，对应 `./certs` 挂载） |
@@ -53,13 +53,13 @@
 
 ### 版本与更新
 
-- **版本号**：仓库根目录 `__version__` 保存发布版本（如 `V1.3`），构建时自动拼上当前提交短哈希，得到完整版本号 `V1.3-20f3c58`。NAS 程序与 Windows 端（CMake 构建）都从这两处自动取值，无需手改代码。
+- **版本号**：NAS 读取根目录 `__version__`，Windows 读取 `windows/__version__`，两者从 `V1.5` 起独立维护。构建时各自追加 7 位提交哈希。
 - **NAS 一键更新**：登录管理页，点击页头「一键更新」。服务会从配置的 Git 分支拉取最新提交，重新构建 NAS 程序，切换后检查新版本是否已开始提供服务。拉取或构建失败时旧版本继续运行，新版本启动失败时恢复旧版本。切换会短暂中断网页和正在进行的远程桌面会话。成功安装的版本保存在 `wrs-update` Docker 卷，容器重建后仍会使用它。详细失败原因可运行 `docker compose logs wrs-nas` 查看。
 - **容器本身的更新**：Dockerfile、基础镜像、启动脚本和 Compose 配置有变更时，在容器管理器中应用新版 Compose 配置并重新部署。网页一键更新负责 NAS 程序及其网页资源。`GET /api/v1/version` 和网页页头会显示当前运行版本。
 - **从网页更新 Windows 客户端**：首次将新版完整签名发布包解压到任意目录，以管理员身份打开管理工具并点击「注册服务」。管理工具会把完整发布包的八个文件安装到 `C:\Program Files\WRS`，其中的签名更新脚本由管理工具内置并释放。Windows 服务固定从该目录运行；原先正在运行的服务会切换到安装副本并重新启动。首次注册后点击「启动服务」。NAS 也需要升级到带有主机更新按钮的版本。
-  之后主机开机联网、WRS 服务启动即可。在 NAS 管理页找到目标主机，点击「更新 Windows 客户端」→「开始更新」。**无需登录 Windows、打开管理工具或确认 UAC**。页面会显示更新结果和运行版本，重新打开页面后可点击同一按钮查询。服务账户需能访问 GitHub 正式 Release；网页更新使用随包签名的 PowerShell 脚本，发布包须包含与本机发布者匹配的签名清单。更新期间 WRS 服务短暂停止，已加载的凭据提供程序会在 Windows 下次加载它时使用新版本。
-- **Windows 端自动更新**：管理工具启动时自动核对 NAS 版本（比较完整版本号，包括提交哈希），不一致就在标题栏提示；点「立即更新」后自动下载 GitHub 最新 Release 的 zip、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
-- **发布 Windows 包**：发布版本改为 `V1.x` 并提交后，运行 `windows\scripts\package.ps1` 生成 `dist/WRS-windows-v1.x.zip`（见下文「打包 Windows 分发包」），在 GitHub 以同名 tag（`V1.x`）建 Release 并把该 zip 作为附件上传。
+  之后主机开机联网、WRS 服务启动即可。在 NAS 管理页找到目标主机，点击「更新 Windows 客户端」→「开始更新」。**无需登录 Windows、打开管理工具或确认 UAC**。页面会显示更新结果和运行版本，重新打开页面后可点击同一按钮查询。服务账户需能访问 NAS 管理端口；网页更新使用随包签名的 PowerShell 脚本，发布包须包含与本机发布者匹配的签名清单。更新期间 WRS 服务短暂停止，已加载的凭据提供程序会在 Windows 下次加载它时使用新版本。
+- **Windows 端自动更新**：管理工具启动时自动核对 NAS 返回的 `windows_version`（比较完整版本号，包括提交哈希），不一致就在标题栏提示；点「立即更新」后自动从 NAS 下载 Windows 包、停止并卸载服务、由管理员权限的更新进程替换文件、重新打开管理工具并恢复服务状态（详见 `docs/windows-build-deploy.md` §3.2）。
+- **发布 Windows 包**：运行 `windows\scripts\package.ps1`，将签名 ZIP 原名上传到 GitHub 正式 Release。NAS 启动或一键更新成功时，后台按发布时间选取最近 100 条发布中最新的 Windows 正式包，跳过草稿、预发布和仅含 NAS 的发布。同一进程内相同附件只下载一次，后续客户端从 NAS 内存获取。刷新失败会保留本进程已有缓存。重启后需要重新下载，缓存为空时不会提示客户端安装 NAS 自身版本。
 
 ### 端口规划（v0.3 起）
 
@@ -159,14 +159,14 @@ powershell -ExecutionPolicy Bypass -File scripts\sign.ps1 -Setup
 powershell -ExecutionPolicy Bypass -File windows\scripts\package.ps1
 ```
 
-版本号与 NAS 镜像一样自动读取仓库根目录的 `__version__`，脚本没有版本参数。它会依次：
+Windows 版本号自动读取 `windows/__version__`，脚本没有版本参数。它会依次：
 
-1. 读取 `__version__`，文件缺失、为空或格式不合法时报错退出。
-2. 重新配置并干净构建 `WRSHostService.exe`、`WRSHostManager.exe`、`WRSProvider.dll`（构建时自动签名，二进制内嵌的版本号来自同一个 `__version__`）。
+1. 读取 `windows/__version__`，文件缺失、为空或格式不合法时报错退出。
+2. 重新配置并干净构建 `WRSHostService.exe`、`WRSHostManager.exe`、`WRSProvider.dll`（构建时自动签名，二进制内嵌的版本号来自 `windows/__version__`）。
 3. 校验三个二进制的签名有效且与 `wrs-codesign.cer` 一致，不通过则报错退出。
-4. 签署更新脚本 `Update-WRS.ps1` 和包含各文件 SHA-256 的清单 `WRS-release.psd1`，与三个二进制、两个 OpenSSL DLL 和发布者证书一起打成 `dist/WRS-windows-v<版本>.zip`，并输出 SHA-256。`__version__` 为 `V1.4` 时得到 `dist/WRS-windows-v1.4.zip`。
+4. 签署更新脚本 `Update-WRS.ps1` 和包含各文件 SHA-256 的清单 `WRS-release.psd1`，与三个二进制、两个 OpenSSL DLL 和发布者证书一起打成 `dist/WRS-windows-v<版本>.zip`，并输出 SHA-256。例如 `dist/WRS-windows-v1.5-20f3c58.zip`。
 
-`dist/` 不入库。发布时把这个 zip 上传到与 `__version__` 同名 tag 的 GitHub Release，Windows 端「立即更新」下载的就是它。
+`dist/` 不入库。首次切换需重新部署 NAS 启动脚本，并手动安装一次新版 Windows 包（含更新脚本）。后续更新由 NAS 分发。
 
 > 只想本地编译调试、不出包时，直接用 CMake：`cmake -S windows -B windows/build/out -G "Visual Studio 17 2022" -A x64`，再 `cmake --build windows/build/out --config Release`，产物在 `windows/build/out/Release/`。
 > 没有签名证书的机器可加 `-AllowUnsigned` 试打包（未签名的二进制只告警）；这样的包不要发布，Win11 会拒绝加载未签名的凭据提供程序。

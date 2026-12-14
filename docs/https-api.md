@@ -202,11 +202,11 @@
 无认证（管理端口）。Windows 管理工具「检查更新」以此为准，网页页头也显示该值。
 
 ```json
-{"ok": true, "version": "V1.3-20f3c58", "release": "V1.3", "commit": "20f3c58"}
+{"ok": true, "version": "V1.5-20f3c58", "release": "V1.5", "commit": "20f3c58", "windows_version": "V1.5-7f33aff"}
 ```
 
 - `release`：仓库根目录 `__version__` 的内容（`V1.x`）；`commit`：构建时的 git 短哈希（无法取得时为空字符串，此时 `version` 只含 `release`）。
-- 升级判定只比较 `release`：同一发布版本从不同提交构建的 NAS 与 Windows 端视为一致。
+- `windows_version` 是 NAS 内存中已就绪的 Windows 包版本，空字符串表示暂无可用包。客户端只与该字段比较，包含提交哈希。无需认证即可从管理端口 `GET /api/v1/windows/<windows_version>.zip` 获取对应包，版本不符返回 404。
 
 ## 6. 错误码总表
 
