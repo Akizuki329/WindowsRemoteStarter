@@ -11,6 +11,7 @@
 #include "wrs_json.h"
 #include "wrs_config.h"
 #include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <map>
 #include "wrs_protocol.h"
@@ -180,6 +181,15 @@ struct HookRun {
 
     ~HookRun() { if (process) CloseHandle(process); }
 
+    bool PolicyFailure() const {
+        if (logPath.empty()) return false;
+        std::ifstream log(std::filesystem::path(Utf8ToWide(logPath)),std::ios::binary);
+        std::string text(16384,0);
+        log.read(text.data(),text.size());
+        return text.find("PSSecurityException")!=std::string::npos ||
+               text.find("AuthorizationManagerCheckFailed")!=std::string::npos;
+    }
+
     void Refresh() {
         if (!process) return;
         DWORD wait = WaitForSingleObject(process, 0);
@@ -189,6 +199,8 @@ struct HookRun {
         CloseHandle(process);
         process = nullptr;
         locked.reset();
+        if (hasExitCode && exitCode && PolicyFailure())
+            error="PowerShell 安全策略阻止执行，请检查组策略及依赖签名（退出码 "+std::to_string(exitCode)+"）";
         if (hasExitCode) {
             std::string detail = logPath.empty() ? "" : "（日志 " + logPath + "）";
             Log(LogLevel::Info, "hook: %s 结束，退出码 %u%s", name.c_str(), exitCode,
@@ -220,7 +232,7 @@ std::wstring OpenHookLog(const std::filesystem::path& script, const HookSession&
     return path.wstring();
 }
 
-HANDLE StartHook(const std::filesystem::path& script, bool approved, const HookSession& session,
+HANDLE StartHook(const std::filesystem::path& script, int mode, const HookSession& session,
                  HookRun& run) {
     wchar_t system[MAX_PATH]{};
     UINT length = GetSystemDirectoryW(system, MAX_PATH);
@@ -236,7 +248,7 @@ HANDLE StartHook(const std::filesystem::path& script, bool approved, const HookS
     }
     auto exe = std::filesystem::path(system) / L"WindowsPowerShell\\v1.0\\powershell.exe";
     std::wstring command = L"\"" + exe.wstring() + L"\" -NoProfile -NonInteractive " +
-                           (approved ? L"-ExecutionPolicy RemoteSigned " : L"") +
+                           (mode == 2 ? L"-ExecutionPolicy AllSigned " : mode ? L"-ExecutionPolicy RemoteSigned " : L"") +
                            L"-File \"" + script.wstring() + L"\"";
     HANDLE logFile = INVALID_HANDLE_VALUE;
     std::wstring logPath = OpenHookLog(script, session, command, logFile);
@@ -286,18 +298,35 @@ bool LaunchRegisteredHook(const Config& config, const std::string& entry, HookRu
         return false;
     }
 
+    HookEditLock guard;
+    Config current;
+    if (!guard.Ready() || !current.Load() || current.ToJson()!=config.ToJson()) {
+        run.error = "配置正在修改、已变化或存在未恢复的签名，请检查管理工具后重试";
+        return false;
+    }
     auto approval = config.hookHashes.find(entry);
-    bool approved = approval != config.hookHashes.end();
-    if (approved) {
+    int mode = config.HookMode(entry);
+    if (mode < 0) {
+        run.error = "签名配置异常，请重新保存";
+        return false;
+    }
+    if (mode) {
         auto locked = std::make_unique<LockedScript>();
-        auto hash = locked->Hash(script);
+        auto hash = locked->Hash(script, mode == 2);
         if (hash.empty() || hash != approval->second) {
             run.error = "脚本已更改或无法锁定，请核对路径和内容后重新授权";
             return false;
         }
+        if (mode == 2) {
+            auto sig = InspectSignature(script);
+            if (sig.status != "Valid" || sig.pin != config.hookSigners.at(entry)) {
+                run.error = "签名无效、发布者未受信任或签名者已更改";
+                return false;
+            }
+        }
         run.locked = std::move(locked);
     }
-    run.process = StartHook(script, approved, session, run);
+    run.process = StartHook(script, mode, session, run);
     if (!run.process) {
         run.locked.reset();
         if (run.error.empty()) run.error = "无法启动 PowerShell，请检查脚本路径和用户权限";

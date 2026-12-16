@@ -37,8 +37,18 @@ Config Config::FromJson(const std::string& text, bool* ok) {
             if ((*p)[i].isString()) c.hooks.push_back((*p)[i].asString());
     }
     for (const auto& path : c.hooks) {
-        if (const auto* hash = v["hook_hashes"].find(path); hash && hash->isString())
-            c.hookHashes[path] = hash->asString();
+        auto read = [&](const char* field, auto& map) {
+            if (auto obj = v.find(field)) {
+                if (!obj->isObject()) map[path] = "";
+                else if (auto item = obj->find(path))
+                    map[path] = item->isString() ? item->asString() : "";
+            }
+        };
+        read("hook_hashes", c.hookHashes);
+        read("hook_signers", c.hookSigners);
+    }
+    if (auto cert = v.find("hook_signing_cert")) {
+        c.hookSigningCert = cert->isString() ? cert->asString() : "invalid";
     }
     if (auto* p = v.find("adapter_mac"); p && p->isString()) c.adapter_mac = p->asString();
     if (auto* p = v.find("nas_url"); p && p->isString()) c.nas_url = p->asString();
@@ -79,6 +89,10 @@ std::string Config::ToJson() const {
     auto hashes = json::Value::MakeObject();
     for (const auto& [path, hash] : hookHashes) hashes.set(path, json::Value::StrVal(hash));
     o.set("hook_hashes", hashes);
+    auto signers = json::Value::MakeObject();
+    for (const auto& [path, pin] : hookSigners) signers.set(path, json::Value::StrVal(pin));
+    o.set("hook_signers", signers);
+    o.set("hook_signing_cert", json::Value::StrVal(hookSigningCert));
     o.set("adapter_mac", json::Value::StrVal(adapter_mac));
     o.set("nas_url", json::Value::StrVal(nas_url));
     if (nas_lan_port) o.set("nas_lan_port", json::Value::IntVal(nas_lan_port));
@@ -89,6 +103,17 @@ std::string Config::ToJson() const {
     o.set("heartbeat_interval_s", json::Value::IntVal(heartbeat_interval_s));
     o.set("password_ttl_s", json::Value::IntVal(password_ttl_s));
     return o.Dump();
+}
+
+int Config::HookMode(const std::string& path) const {
+    auto valid = [](const std::string& digest) {
+        return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos;
+    };
+    auto h = hookHashes.find(path), s = hookSigners.find(path);
+    if (h == hookHashes.end()) return s == hookSigners.end() ? 0 : -1;
+    if (!valid(h->second)) return -1;
+    if (s == hookSigners.end()) return 1;
+    return valid(s->second) ? 2 : -1;
 }
 
 bool Config::Load() {

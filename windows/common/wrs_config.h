@@ -13,7 +13,10 @@ struct Config {
     std::string nas_lan_ip;
     int         nas_lan_port = 0; // 0 keeps the management URL port
     std::vector<std::string> hooks;
-    std::map<std::string, std::string> hookHashes;
+    std::map<std::string, std::string> hookHashes, hookSigners;
+    std::string hookSigningCert;
+    // 0 system, 1 RemoteSigned, 2 pinned Authenticode, -1 invalid.
+    int HookMode(const std::string& path) const;
     int         nas_host_port = 8444;                // NAS host mTLS port (register/heartbeat)
     int         listen_port = 15888;                 // host reverse-delivery listener
     int         register_retry_s = 3;

@@ -1,6 +1,7 @@
 // WRS — Win32 dialog for service management and host configuration.
 #include "resource.h"
 #include "wrs_hook.h"
+#include "hook_sign.h"
 #include "manager.h"
 #include "updater.h"
 #include "wrs_http.h"
@@ -136,6 +137,22 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
     if (hostPort > 0) cfg.nas_host_port = hostPort;
     int port = _wtoi(DlgText(hwnd, IDC_LISTEN_PORT).c_str());
     if (port > 0) cfg.listen_port = port;
+    wrs::HookEditLock guard;
+    wrs::Config latest;
+    if (!guard.Ready()) {
+        AppendLog(hwnd,L"请等待 Hook 保存完成或恢复未完成的更改。");
+        return false;
+    }
+    if (latest.Load()) {
+        cfg.hooks=latest.hooks;
+        cfg.hookHashes=latest.hookHashes;
+        cfg.hookSigners=latest.hookSigners;
+        cfg.hookSigningCert=latest.hookSigningCert;
+    } else if (GetFileAttributesW(wrs::GetConfigPath().c_str())!=INVALID_FILE_ATTRIBUTES ||
+               GetLastError()!=ERROR_FILE_NOT_FOUND) {
+        AppendLog(hwnd,L"现有配置读取失败，已取消保存。");
+        return false;
+    }
     if (cfg.Save()) {
         return true;
     }
@@ -163,6 +180,14 @@ void AddTips(HWND hwnd) {
 }
 
 // The append position denotes registration; other positions replace one entry.
+void InitHookMode(HWND hwnd) {
+    for (auto label : {L"沿用系统策略", L"允许此版本使用 RemoteSigned", L"自动签名并锁定此版本（将签名写入原文件）"})
+        SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_SETCURSEL, 2, 0);
+}
+
+std::wstring TrialRequest(const std::string&, bool);
+
 bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
     auto value = DlgText(hwnd, IDC_HOOKS);
     std::filesystem::path path(value);
@@ -185,22 +210,23 @@ bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
         return false;
     }
     auto key = wrs::WideToUtf8(value);
-    std::string hash;
-    if (IsDlgButtonChecked(hwnd, IDC_HOOK_ALLOW) == BST_CHECKED) {
-        wrs::LockedScript script;
-        hash = script.Hash(path);
-        if (hash.empty()) {
-            MessageBoxW(hwnd, L"无法锁定并读取本地脚本。请选择固定磁盘上的常规文件，避免链接目录。", L"授权失败", MB_ICONERROR);
-            return false;
-        }
+    int mode = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_GETCURSEL, 0, 0));
+    if (mode < 0) return false;
+    auto old = index < cfg.hooks.size() ? cfg.hooks[index] : std::string();
+    if (mode < 2 && !old.empty() && (cfg.HookMode(old) > mode || cfg.HookMode(old) < 0) &&
+        MessageBoxW(hwnd, mode ? L"将只核对文件哈希，不再验证签名者。继续？" :
+            L"将不再核对文件哈希和签名者，仅沿用系统策略。继续？",
+            L"降低校验范围", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) return false;
+    if (mode == 2 && TrialRequest(":capabilities",false) != L"hook-signing-v1/" + wrs::Utf8ToWide(wrs::version::Full())) {
+        MessageBoxW(hwnd,L"请同步升级并启动支持签名验证的服务。降级前请备份配置，旧版会丢失签名保护。",
+                    L"服务版本不兼容",MB_ICONERROR);
+        return false;
     }
-    if (index < cfg.hooks.size()) cfg.hookHashes.erase(cfg.hooks[index]);
-    if (!hash.empty()) cfg.hookHashes[key] = hash;
-    if (index == cfg.hooks.size()) cfg.hooks.push_back(wrs::WideToUtf8(value));
-    else cfg.hooks[index] = wrs::WideToUtf8(value);
-    if (cfg.Save()) return true;
-    MessageBoxW(hwnd, L"保存失败，请检查配置文件的写入权限。", L"Hook 路径", MB_ICONERROR);
-    return false;
+    if (TrialRequest(key,false) == L"执行中" || (!old.empty() && old!=key && TrialRequest(old,false)==L"执行中")) {
+        MessageBoxW(hwnd,L"脚本正在执行，请稍后重试。",L"Hook",MB_ICONWARNING);
+        return false;
+    }
+    return wrs::RegisterScript(hwnd,cfg,index,key,mode);
 }
 
 std::wstring TrialRequest(const std::string& path, bool start) {
@@ -220,16 +246,19 @@ std::wstring TrialRequest(const std::string& path, bool start) {
 void SelectHook(HWND hwnd, wrs::Config& cfg, int index) {
     bool selected = index >= 0 && static_cast<size_t>(index) < cfg.hooks.size();
     SetDlgItemTextW(hwnd, IDC_HOOKS, selected ? wrs::Utf8ToWide(cfg.hooks[index]).c_str() : L"");
-    CheckDlgButton(hwnd, IDC_HOOK_ALLOW, selected && cfg.hookHashes.count(cfg.hooks[index]) ? BST_CHECKED : BST_UNCHECKED);
+    int mode = selected ? cfg.HookMode(cfg.hooks[index]) : 2;
+    SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_SETCURSEL, mode, 0);
     KillTimer(hwnd, 1);
     SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"");
-    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE, IDC_HOOK_ALLOW, IDC_HOOK_TRIAL})
+    if (mode < 0) SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"配置异常，请选择模式后重新保存。");
+    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE, IDC_HOOK_MODE, IDC_HOOK_TRIAL})
         EnableWindow(GetDlgItem(hwnd, id), selected);
 }
 
 INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto cfg = reinterpret_cast<wrs::Config*>(GetWindowLongPtrW(hwnd, DWLP_USER));
     if (msg == WM_INITDIALOG) {
+        InitHookMode(hwnd);
         cfg = reinterpret_cast<wrs::Config*>(lp);
         SetWindowLongPtrW(hwnd, DWLP_USER, lp);
         for (const auto& path : cfg->hooks)
@@ -244,6 +273,11 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     }
     if ((msg != WM_COMMAND && msg != WM_TIMER) || !cfg) return FALSE;
+    if (msg == WM_COMMAND && LOWORD(wp) == IDC_HOOK_CERT) {
+        if (IsElevated()) wrs::ChangeSigningCertificate(hwnd,*cfg);
+        else MessageBoxW(hwnd,L"请以管理员身份运行。",L"Hook",MB_ICONERROR);
+        return TRUE;
+    }
     int index = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_GETCURSEL, 0, 0));
     if (index < 0 || static_cast<size_t>(index) >= cfg->hooks.size()) return FALSE;
     if (LOWORD(wp) == IDC_HOOK_LIST && HIWORD(wp) == LBN_SELCHANGE) {
@@ -253,7 +287,7 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TIMER || LOWORD(wp) == IDC_HOOK_TRIAL) {
         bool start = msg == WM_COMMAND;
         if (start && (DlgText(hwnd, IDC_HOOKS) != wrs::Utf8ToWide(cfg->hooks[index]) ||
-            (IsDlgButtonChecked(hwnd, IDC_HOOK_ALLOW) == BST_CHECKED) != (cfg->hookHashes.count(cfg->hooks[index]) != 0))) {
+            SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_GETCURSEL, 0, 0) != cfg->HookMode(cfg->hooks[index]))) {
             SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请先保存修改，再试运行。");
             return TRUE;
         }
@@ -267,9 +301,12 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (LOWORD(wp) == IDC_HOOK_UPDATE) {
         if (!SaveHook(hwnd, updated, index)) return TRUE;
     } else if (LOWORD(wp) == IDC_HOOK_REMOVE) {
+        updated.hookSigners.erase(updated.hooks[index]);
         updated.hookHashes.erase(updated.hooks[index]);
         updated.hooks.erase(updated.hooks.begin() + index);
-        if (!updated.Save()) {
+        wrs::HookEditLock guard;
+        wrs::Config latest;
+        if (!guard.Ready() || !latest.Load() || latest.ToJson()!=cfg->ToJson() || !updated.Save()) {
             MessageBoxW(hwnd, L"删除失败，请检查配置文件的写入权限。", L"已注册 Hook", MB_ICONERROR);
             return TRUE;
         }
@@ -512,6 +549,8 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return TRUE;
 
     case WM_INITDIALOG: {
+        InitHookMode(hwnd);
+        if (IsElevated()) wrs::RecoverScript(hwnd);
         wrs::SetLogFile(wrs::GetManagerLogPath());
         wrs::Config cfg;
         cfg.Load();
@@ -552,7 +591,7 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             break;
         case IDC_HOOK_REGISTER:
             if (SaveHook(hwnd, cfg, cfg.hooks.size())) {
-                CheckDlgButton(hwnd, IDC_HOOK_ALLOW, BST_UNCHECKED);
+                SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_SETCURSEL, 2, 0);
                 SetDlgItemTextW(hwnd, IDC_HOOKS, L"");
                 AppendLog(hwnd, L"已注册 Hook：" + wrs::Utf8ToWide(cfg.hooks.back()));
             }

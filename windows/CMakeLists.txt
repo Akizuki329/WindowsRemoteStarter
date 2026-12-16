@@ -88,13 +88,14 @@ add_custom_command(
 )
 add_executable(WRSHostManager WIN32
   "${worker_rc}"
+  gui/hook_sign.cpp
   gui/main.cpp
   gui/install.cpp
   gui/manager.cpp
   gui/updater.cpp
   gui/resources.rc
 )
-target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32 shell32)
+target_link_libraries(WRSHostManager PRIVATE wrs_common comctl32 shell32 comdlg32)
 
 add_executable(enroll_demo tools/enroll_demo.cpp)
 target_link_libraries(enroll_demo PRIVATE wrs_common)
@@ -172,3 +173,6 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/certs/wrs-codesign.cer")
     COMMENT "Copying wrs-codesign.cer"
   )
 endif()
+
+add_executable(hook_sign_test EXCLUDE_FROM_ALL tools/hook_sign_test.cpp)
+target_link_libraries(hook_sign_test PRIVATE wrs_common)

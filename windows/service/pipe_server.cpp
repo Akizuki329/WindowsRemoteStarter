@@ -1,5 +1,6 @@
 #include "pipe_server.h"
 #include "wrs_hook.h"
+#include "wrs_version.h"
 
 #include "wrs_frame.h"
 #include "wrs_protocol.h"
@@ -69,7 +70,8 @@ DWORD WINAPI HookTrialServer(void* arg) {
             if ((ReadFile(pipe, request, sizeof(request), &n, &op) ||
                  WaitForPipeIO(pipe, op, stop, 2000, n)) && n > 1 &&
                 (request[0] == 'R' || request[0] == 'S')) {
-                auto reply = LocalHookTrial(std::string(request + 1, n - 1), request[0] == 'R');
+                auto reply = std::string(request, n) == "S:capabilities" ? "hook-signing-v1/" + version::Full() :
+                    LocalHookTrial(std::string(request + 1, n - 1), request[0] == 'R');
                 ResetEvent(op.hEvent);
                 if (WriteFile(pipe, reply.data(), static_cast<DWORD>(reply.size()), &n, &op) ||
                     WaitForPipeIO(pipe, op, stop, 2000, n)) {
