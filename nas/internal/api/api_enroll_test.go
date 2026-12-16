@@ -78,29 +78,31 @@ func TestEnrollFlow(t *testing.T) {
 	}
 }
 
-func TestPasswordQueuedWhenOffline(t *testing.T) {
+func TestPasswordRejectedWhenOffline(t *testing.T) {
 	env := newTestEnv(t)
 	defer env.front.Close()
 	defer env.host.Close()
-	// 主机已注册但监听端口未开 → 反向下发失败 → 转暂存
+	// 主机已注册但监听端口未开，不应暂存或补发。
 	regBody := map[string]any{"mac": testMAC,
 		"network": map[string]any{"ips": []string{"127.0.0.1"}, "listen_port": 15888}}
 	resp, _ := doReq(t, env.hostCli, http.MethodPost, env.host.URL+"/api/v1/hosts/register", "", "", regBody)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("注册 = %d", resp.StatusCode)
 	}
-	resp, raw := doReq(t, env.noCert, http.MethodPost, env.front.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass",
-		map[string]any{"username": "wrs-auto", "password": "secret"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("下发 = %d: %s", resp.StatusCode, raw)
+	// A stale online registration must not permit edits when the probe fails.
+	resp, raw := doReq(t, env.noCert, "POST", env.front.URL+"/api/v1/hosts/"+testMAC+"/schedules", "admin", "admin-pass",
+		map[string]any{"kind": "shutdown", "at": "09:00", "days": 127})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("unreachable host accepted schedule: %s", raw)
 	}
-	var out struct {
-		Delivery string `json:"delivery"`
-		CmdID    string `json:"cmd_id"`
-	}
-	_ = json.Unmarshal(raw, &out)
-	if out.Delivery != "queued" {
-		t.Fatalf("delivery = %q，期望 queued", out.Delivery)
+	s := env.server
+	cred := credential{s.reg.Get(testMAC).IdentityKey(), "win", "secret"}
+	s.store.Credentials[testMAC] = cred
+	for _, req := range []loginRequest{{Username: "win", Password: "secret"}, {UseSaved: true}} {
+		resp, raw := doReq(t, env.noCert, "POST", env.front.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass", req)
+		if resp.StatusCode != http.StatusConflict || s.store.Credentials[testMAC] != cred || len(s.store.attempts) != 0 {
+			t.Fatalf("offline login: %d %s", resp.StatusCode, raw)
+		}
 	}
 }
 

@@ -19,7 +19,6 @@ import (
 	"wrs-nas/internal/certs"
 	"wrs-nas/internal/config"
 	"wrs-nas/internal/le"
-	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
 	"wrs-nas/internal/version"
@@ -111,7 +110,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	queue := passwordq.New(time.Duration(cfg.PasswordTTLS) * time.Second)
+
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
 
 	// Let's Encrypt（管理端口证书，可选）：启动时签发/续签 + 每日检查自动续期
@@ -121,7 +120,7 @@ func main() {
 	}
 	go leMgr.RunRenewLoop(ctx)
 
-	srv, err := api.New(cfg, reg, queue, caMgr, pushCli, leMgr, web.FS)
+	srv, err := api.New(cfg, reg, caMgr, pushCli, leMgr, web.FS)
 	if err != nil {
 		log.Fatalf("初始化 API 失败: %v", err)
 	}
@@ -140,7 +139,7 @@ func main() {
 		}
 	}()
 
-	// 后台维护：主机 TTL、亮机超时、暂存密码 TTL、下发结果清理
+	// 后台维护：主机 TTL、亮机超时、下发结果清理
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -154,9 +153,6 @@ func main() {
 					time.Duration(cfg.WakeTimeoutS)*time.Second,
 					now,
 				)
-				for _, cmdID := range queue.Cleanup(now) {
-					srv.NoteCmd(cmdID, "expired", "暂存超时销毁")
-				}
 				srv.PruneCmdLog(time.Hour)
 				// 周期持久化主机列表（含记忆的可达 IP）
 				if err := srv.SaveState(); err != nil {

@@ -24,7 +24,6 @@ import (
 	"wrs-nas/internal/config"
 	"wrs-nas/internal/desktop"
 	"wrs-nas/internal/le"
-	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
 	"wrs-nas/internal/version"
@@ -51,7 +50,7 @@ type cmdResult struct {
 // Server 聚合各依赖并暴露 HTTP 处理器。
 type Server struct {
 	windows     windowsCache
-	loginLocks  sync.Map // MAC -> *sync.Mutex，串行处理手动下发、补发和自动登录
+	loginLocks  sync.Map // MAC -> *sync.Mutex，串行处理手动和定时登录
 	store       *privateStore
 	dialDesktop desktop.DialContext
 	sendMagic   func([]byte) error
@@ -59,7 +58,6 @@ type Server struct {
 	identityMu  sync.RWMutex
 	cfg         *config.Config
 	reg         *registry.Registry
-	queue       *passwordq.Queue
 	caMgr       *ca.Manager
 	pusher      *pusher.Client
 	leMgr       *le.Manager
@@ -73,7 +71,7 @@ type Server struct {
 }
 
 // New 创建 API 服务实例。webFS 为前端静态资源，可为 nil；leMgr 可为 nil（未启用 LE）。
-func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
+func New(cfg *config.Config, reg *registry.Registry,
 	caMgr *ca.Manager, pushCli *pusher.Client,
 	leMgr *le.Manager, webFS fs.FS) (*Server, error) {
 	if webFS == nil {
@@ -98,7 +96,6 @@ func New(cfg *config.Config, reg *registry.Registry, queue *passwordq.Queue,
 		cfg:         cfg,
 		desktops:    desktopSessions{sessions: make(map[string]*desktopSession)},
 		reg:         reg,
-		queue:       queue,
 		caMgr:       caMgr,
 		pusher:      pushCli,
 		leMgr:       leMgr,
@@ -140,7 +137,13 @@ func (s *Server) FrontHandler() http.Handler {
 
 	mux.HandleFunc("POST /api/v1/session", s.login)
 	mux.HandleFunc("DELETE /api/v1/session", s.logout)
-	for _, pattern := range []string{"GET /api/v1/hosts/{mac}/schedules", "POST /api/v1/hosts/{mac}/schedules", "DELETE /api/v1/hosts/{mac}/schedules/{id}"} {
+	for _, pattern := range []string{
+		"GET /api/v1/hosts/{mac}/schedules",
+		"POST /api/v1/hosts/{mac}/schedules",
+		"PUT /api/v1/hosts/{mac}/schedules/{id}",
+		"PATCH /api/v1/hosts/{mac}/schedules/{id}",
+		"DELETE /api/v1/hosts/{mac}/schedules/{id}",
+	} {
 		mux.Handle(pattern, s.basicAuth(http.HandlerFunc(s.schedules)))
 	}
 	s.desktopRoutes(mux)
@@ -317,7 +320,7 @@ func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// NoteCmd 记录密码下发结果（供后台补发/过期任务回调）。
+// NoteCmd 记录登录命令的送达和执行结果。
 func (s *Server) NoteCmd(cmdID, result, detail string) {
 	s.cmdMu.Lock()
 	defer s.cmdMu.Unlock()

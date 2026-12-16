@@ -20,6 +20,7 @@ const (
 )
 
 type task struct {
+	Paused bool   `json:"paused"` // Existing schedules default to enabled.
 	Kind   string `json:"kind"`
 	ID     string `json:"id"`
 	MAC    string `json:"mac"`
@@ -31,6 +32,46 @@ type task struct {
 	Result string `json:"result"`
 }
 
+type scheduleOptions struct {
+	Online  bool     `json:"online"`
+	Hooks   []string `json:"hooks,omitempty"`
+	Notice  string   `json:"notice,omitempty"`
+	Waiting bool     `json:"waiting,omitempty"`
+}
+
+// Probe outside the store lock. A recent heartbeat alone does not guarantee
+// the host is still reachable when a schedule is saved.
+func (s *Server) scheduleOptions(mac, key string, loadHooks bool) scheduleOptions {
+	client := s.pusher.ForHost(mac, key)
+	for _, addr := range s.reg.Get(mac).ListenAddrs() {
+		state, err := client.Probe(addr)
+		if err != nil {
+			continue
+		}
+		if !loadHooks {
+			return scheduleOptions{Online: true}
+		}
+		if state != "logged_in" {
+			return scheduleOptions{Online: true, Waiting: true, Notice: "请先登录 Windows，登录后会自动加载 Hook 脚本。"}
+		}
+		info, err := client.Hooks(addr, "")
+		if err != nil {
+			return scheduleOptions{Online: true, Notice: "无法读取主机的 Hook 列表，请重试。"}
+		}
+		if info.Available != nil && !*info.Available {
+			if info.Msg != "" {
+				return scheduleOptions{Online: true, Notice: info.Msg}
+			}
+			return scheduleOptions{Online: true, Notice: "当前 Windows 会话无法运行 Hook。"}
+		}
+		if len(info.Hooks) == 0 {
+			return scheduleOptions{Online: true, Notice: "主机尚未配置 Hook 脚本。"}
+		}
+		return scheduleOptions{Online: true, Hooks: info.Hooks}
+	}
+	return scheduleOptions{Online: false, Notice: "主机离线或不可达，定时任务仅可查看。"}
+}
+
 func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
@@ -40,8 +81,21 @@ func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, codeHostNotFound, "主机未绑定")
 		return
 	}
+	clearCredential := r.Method == "DELETE" && r.PathValue("id") == "credential"
+	if clearCredential {
+		defer s.lockLogin(mac)()
+	}
 	var t task
-	if r.Method == "POST" {
+	var status struct {
+		Paused *bool `json:"paused"`
+	}
+	if r.Method == "PATCH" {
+		if decodeBody(r, &status) != nil || status.Paused == nil {
+			writeErr(w, 400, codeBadParam, "请指定任务启停状态")
+			return
+		}
+	}
+	if r.Method == "POST" || r.Method == "PUT" {
 		if decodeBody(r, &t) != nil {
 			writeErr(w, 400, codeBadParam, "参数错误")
 			return
@@ -49,9 +103,8 @@ func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 		switch t.Kind {
 		case "", taskHook:
 			t.Kind = taskHook
-			t.Name = strings.TrimSpace(t.Name)
-			if t.Name == "" || len(t.Name) > 512 {
-				writeErr(w, 400, codeBadParam, "请填写有效的 Hook 名称")
+			if strings.TrimSpace(t.Name) == "" || len(t.Name) > 512 {
+				writeErr(w, 400, codeBadParam, "请选择主机提供的 Hook 脚本")
 				return
 			}
 		case taskWake, taskShutdown:
@@ -67,13 +120,51 @@ func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 		}
 		t.ID, t.Key, t.MAC, t.Last, t.Result = newCmdID(), key, mac, "", ""
 	}
+	var options scheduleOptions
+	if !clearCredential {
+		loadHooks := t.Kind == taskHook || (status.Paused != nil && !*status.Paused) || (r.Method == "GET" && r.URL.Query().Get("hooks") == "1")
+		options = s.scheduleOptions(mac, key, loadHooks)
+		if !options.Online && r.Method != "GET" {
+			writeErr(w, 409, codeHostOffline, options.Notice)
+			return
+		}
+	}
 	p := s.store
 	p.Lock()
 	defer p.Unlock()
 	var err error
 	switch r.Method {
-	case "POST":
+	case "POST", "PUT", "PATCH":
+		if r.Method != "POST" {
+			old, ok := p.Tasks[r.PathValue("id")]
+			if !ok || old.MAC != mac || old.Key != key {
+				writeErr(w, 404, codeBadParam, "任务不存在")
+				return
+			}
+			if old.Result == pending {
+				writeErr(w, 409, codeBadParam, "任务正在执行，请稍后修改")
+				return
+			}
+			if r.Method == "PATCH" {
+				t = old
+				t.Paused = *status.Paused
+			} else {
+				t.ID, t.Last, t.Result, t.Paused = old.ID, old.Last, old.Result, old.Paused
+			}
+		}
+		// Pausing remains possible when an online host no longer has the script.
+		if t.Kind == taskHook && (r.Method != "PATCH" || !t.Paused) && !slices.Contains(options.Hooks, t.Name) {
+			notice := options.Notice
+			if notice == "" {
+				notice = "该脚本已不在主机的 Hook 列表中，请重新选择。"
+			}
+			writeErr(w, 409, codeBadParam, notice)
+			return
+		}
 		for _, v := range p.Tasks {
+			if v.ID == t.ID || v.Paused || t.Paused {
+				continue
+			}
 			if v.MAC != mac || v.At != t.At || v.Days&t.Days == 0 {
 				continue
 			}
@@ -111,7 +202,11 @@ func (s *Server) schedules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.SortFunc(list, func(a, b task) int { return strings.Compare(a.At+a.Name, b.At+b.Name) })
-	writeJSON(w, 200, map[string]any{"tasks": list, "ready": p.Credentials[mac].Key == key})
+	writeJSON(w, 200, struct {
+		scheduleOptions
+		Tasks []task `json:"tasks"`
+		Ready bool   `json:"ready"`
+	}{options, list, p.Credentials[mac].Key == key})
 }
 
 var beijing = time.FixedZone("UTC+8", 8*3600)
@@ -137,7 +232,7 @@ func (s *Server) tick(ctx context.Context, now time.Time) {
 	stamp := now.Format("2006-01-02 15:04")
 	groups := map[string][]task{}
 	for _, v := range p.Tasks {
-		if v.At == stamp[11:] && v.Days&(1<<now.Weekday()) != 0 && v.Last != stamp {
+		if !v.Paused && v.At == stamp[11:] && v.Days&(1<<now.Weekday()) != 0 && v.Last != stamp {
 			v.Last, v.Result = stamp, pending
 			if p.busy[v.MAC] {
 				v.Result = "跳过，上一批任务仍在执行"
@@ -171,14 +266,19 @@ func (s *Server) runGroup(ctx context.Context, mac string, group []task) {
 	defer func() { p.Lock(); delete(p.busy, mac); p.Unlock() }()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	sent, woke := false, false
+	loginID, woke := "", false
+	defer func() {
+		if loginID != "" {
+			s.endAttempt(mac, loginID)
+		}
+	}()
 	for {
 		if ctx.Err() != nil {
 			s.finish(group, "等待主机或登录超时，或服务已停止")
 			return
 		}
 		s.identityMu.RLock()
-		result := s.step(ctx, mac, group, &sent, &woke)
+		result := s.step(ctx, mac, group, &loginID, &woke)
 		s.identityMu.RUnlock()
 		if result != "" {
 			s.finish(group, result)
@@ -213,7 +313,7 @@ func (p *privateStore) active(t task) bool {
 }
 
 // Each pass holds the host identity lock only during the probe and actions.
-func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke *bool) string {
+func (s *Server) step(ctx context.Context, mac string, group []task, loginID *string, woke *bool) string {
 	p := s.store
 	if !slices.ContainsFunc(group, p.active) {
 		return "已取消"
@@ -264,6 +364,9 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 		if !slices.ContainsFunc(group, func(t task) bool { return t.Kind == taskHook && p.active(t) }) {
 			return "已取消"
 		}
+		if *loginID != "" && !s.shouldTrack(mac, *loginID) {
+			return "登录已取消"
+		}
 		switch state {
 		case "logged_in":
 			info, err := client.Hooks(addr, "")
@@ -292,23 +395,27 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 			}
 			return "等待超时"
 		case "login_failed", "logged_out":
-			if *sent {
-				return "Windows 登录失败"
+			if *loginID != "" {
+				if state == "logged_out" {
+					return "未能确认 Windows 登录结果"
+				}
+				switch s.invalidateLogin(mac, *loginID) {
+				case "invalidated":
+					return "Windows 登录失败，已清除失效凭据"
+				case "invalidate_failed":
+					return "Windows 登录失败，清除凭据未能写入磁盘"
+				default:
+					return "登录已取消"
+				}
 			}
-			p.Lock()
-			cred := p.Credentials[mac]
-			p.Unlock()
-			if s.queue.Has(mac) {
+			id, err := s.startLogin(mac, key, addr, loginRequest{UseSaved: true})
+			if err == errLoginBusy {
 				return ""
 			}
-			if cred.Key != key {
-				return "缺少已确认的自动登录凭据"
+			if err != nil {
+				return err.Error()
 			}
-			*sent = true
-			ack, err := client.SendPassword(addr, pusher.PasswordMessage{CmdID: newCmdID(), Username: cred.User, Password: cred.Pass, TS: time.Now().Unix()})
-			if err != nil || ack != pusher.AckOK {
-				return "登录凭据下发失败"
-			}
+			*loginID = id
 		case "unknown":
 			return "Windows 登录状态未知"
 		}
@@ -317,7 +424,7 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 	if shutdown {
 		return "主机离线或不可达，未发送关机命令"
 	}
-	if !*woke && !*sent && ctx.Err() == nil && slices.ContainsFunc(group, p.active) {
+	if !*woke && *loginID == "" && ctx.Err() == nil && slices.ContainsFunc(group, p.active) {
 		packet, err := wol.BuildMagicPacket(mac)
 		if err != nil || s.sendMagic(packet) != nil {
 			return "唤醒失败"
@@ -325,65 +432,4 @@ func (s *Server) step(ctx context.Context, mac string, group []task, sent, woke 
 		*woke = true
 	}
 	return ""
-}
-
-func (s *Server) markAttempt(mac, id string, save bool) {
-	p := s.store
-	p.Lock()
-	defer p.Unlock()
-	if save {
-		p.attempts[mac] = id
-	} else {
-		delete(p.attempts, mac)
-	}
-}
-
-func (s *Server) shouldTrack(mac, id string) bool {
-	p := s.store
-	p.Lock()
-	defer p.Unlock()
-	return p.attempts[mac] == id
-}
-
-// ACK only confirms delivery. Require an observed transition into a session.
-func (s *Server) watchLogin(mac, key, addr string, msg pusher.PasswordMessage, prior string) {
-	if !s.shouldTrack(mac, msg.CmdID) {
-		return
-	}
-	defer func() {
-		p := s.store
-		p.Lock()
-		defer p.Unlock()
-		if p.attempts[mac] == msg.CmdID {
-			delete(p.attempts, mac)
-		}
-	}()
-	if prior != "logged_out" && prior != "login_failed" {
-		return
-	}
-	client := s.pusher.ForHost(mac, key)
-	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); {
-		time.Sleep(2 * time.Second)
-		if !s.shouldTrack(mac, msg.CmdID) {
-			return
-		}
-		state, err := client.Probe(addr)
-		if err != nil {
-			continue
-		}
-		if state == "login_failed" || state == "logged_out" {
-			return
-		}
-		if state == "logged_in" {
-			p := s.store
-			p.Lock()
-			defer p.Unlock()
-			if p.attempts[mac] == msg.CmdID {
-				if err := p.change(func(d *privateData) { d.Credentials[mac] = credential{key, msg.Username, msg.Password} }); err != nil {
-					log.Printf("保存自动登录凭据失败: %v", err)
-				}
-			}
-			return
-		}
-	}
 }

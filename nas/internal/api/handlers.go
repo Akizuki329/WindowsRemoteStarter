@@ -73,7 +73,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, codeBadParam, "报备状态保存失败")
 		return
 	}
-	go s.flushQueued(certMAC)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                   true,
 		"heartbeat_interval_s": s.cfg.HeartbeatIntervalS,
@@ -99,7 +99,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, codeHostNotFound, err.Error())
 		return
 	}
-	go s.flushQueued(pathMAC)
+
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -365,7 +365,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 	s.loginLocks.Delete(mac)
 	s.reg.Remove(mac)
 	s.closeDesktops(mac)
-	s.queue.Delete(mac) // 配套清理该主机的暂存密码（清零销毁）
+
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -374,12 +374,17 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
 	user, _, _ := r.BasicAuth()
 	hosts := s.reg.View()
 	available := make(map[string]bool)
+	ready := make(map[string]bool)
 	for _, h := range hosts {
+		key := s.reg.Get(h.MAC).IdentityKey()
+		s.store.Lock()
+		ready[h.MAC] = key != "" && s.store.Credentials[h.MAC].Key == key
+		s.store.Unlock()
 		if s.desktopAllowed(h.MAC, user) {
 			available[h.MAC] = true
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user, "hosts": hosts, "desktop_hosts": available})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user, "hosts": hosts, "desktop_hosts": available, "credential_hosts": ready})
 }
 
 // handleWake 发送 WOL 亮机命令。

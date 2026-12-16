@@ -1,4 +1,4 @@
-# 可单独部署此 Compose。构建时从配置分支生成 NAS 镜像。
+# 可单独部署此 Compose。默认从配置分支构建，开发时可选择本地源码。
 services:
   wrs-nas:
     image: "${WRS_NAS_IMAGE:-wrs-nas:compose}"
@@ -6,9 +6,19 @@ services:
     build:
       context: .
       no_cache: true
+      target: "${WRS_BUILD_MODE:-remote}"
       dockerfile_inline: |
-        FROM golang:1.26-bookworm
+        FROM golang:1.26-bookworm AS remote
         RUN cat /proc/sys/kernel/random/uuid > /wrs-build-id
+
+        FROM remote AS local
+        COPY __version__ /opt/wrs-source/
+        COPY nas/go.mod nas/go.sum /opt/wrs-source/nas/
+        COPY nas/cmd/ /opt/wrs-source/nas/cmd/
+        COPY nas/internal/ /opt/wrs-source/nas/internal/
+        COPY nas/web/ /opt/wrs-source/nas/web/
+        COPY nas/docker/ /opt/wrs-source/nas/docker/
+        RUN sed -i 's/\r//' /opt/wrs-source/nas/docker/*.sh
     entrypoint:
       - /bin/sh
       - -ec
@@ -17,6 +27,12 @@ services:
         # Git can use the NAS host-network proxy, including on older builders.
         state=/wrs-update
         bundle=$$state/bootstrap
+        source_dir=/opt/wrs-source
+        case "$$WRS_BUILD_MODE" in
+          local) test -f "$$source_dir/__version__" ;;
+          remote) test ! -d "$$source_dir" ;;
+          *) echo "Invalid WRS_BUILD_MODE (expected remote or local)" >&2; exit 1 ;;
+        esac || { echo "Build mode changed. Run docker compose up -d --build" >&2; exit 1; }
         if [ -x /opt/wrs/wrs-nas ]; then
           bundle=/opt/wrs
         elif [ ! -x "$$bundle/wrs-nas" ] || ! cmp -s /wrs-build-id "$$state/build-id"; then
@@ -27,20 +43,28 @@ services:
             export GOPATH=$$state/go GOCACHE=$$state/go-cache HOME=/tmp
             stage=$$(mktemp -d "$$state/build.XXXXXX")
             trap 'rm -rf -- "$$stage"' EXIT
-            echo "Building WRS from $$WRS_SOURCE_REF"
-            GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https timeout -k 10 180 \
-              git -c http.proxy="$$WRS_UPDATE_PROXY" clone --depth=1 --single-branch \
-              --branch "$$WRS_SOURCE_REF" -- "$$WRS_SOURCE_REPO" "$$stage/source"
-            sh "$$stage/source/nas/docker/build.sh" "$$stage/source" "$$stage/wrs-nas"
+            if [ "$$WRS_BUILD_MODE" = local ]; then
+              sh "$$source_dir/nas/docker/build.sh" "$$source_dir" "$$stage/wrs-nas" local
+            else
+              echo "Building WRS from $$WRS_SOURCE_REF"
+              source_dir=$$stage/source
+              GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https timeout -k 10 180 \
+                git -c http.proxy="$$WRS_UPDATE_PROXY" clone --depth=1 --single-branch \
+                --branch "$$WRS_SOURCE_REF" -- "$$WRS_SOURCE_REPO" "$$source_dir"
+              sh "$$source_dir/nas/docker/build.sh" "$$source_dir" "$$stage/wrs-nas"
+            fi
             mkdir -p "$$bundle"
             for name in build.sh entrypoint.sh; do
-              cp "$$stage/source/nas/docker/$$name" "$$stage/$$name"
+              cp "$$source_dir/nas/docker/$$name" "$$stage/$$name"
               chmod 700 "$$stage/$$name"
               mv -f "$$stage/$$name" "$$bundle/$$name"
             done
             ln "$$stage/wrs-nas" "$$stage/active"
             mv -f "$$stage/wrs-nas" "$$bundle/wrs-nas"
             mv -f "$$stage/active" "$$state/wrs-nas"
+            # A fresh deployment supersedes the last web update result.
+            mkdir -p "$$WRS_UPDATE_DIR"
+            echo idle > "$$WRS_UPDATE_DIR/status"
             cp /wrs-build-id "$$stage/build-id"
             mv -f "$$stage/build-id" "$$state/build-id"
           )
@@ -57,6 +81,7 @@ services:
     # bridge 模式下容器广播出不了 docker 网桥。端口直接监听宿主（8443/8444/9）。
     network_mode: host
     environment:
+      WRS_BUILD_MODE: "${WRS_BUILD_MODE:-remote}"
       WRS_UPDATE_DIR: /wrs-update/control
       WRS_SOURCE_REPO: "${WRS_SOURCE_REPO:-https://github.com/Akizuki329/WindowsRemoteStarter.git}"
       WRS_SOURCE_REF: "${WRS_SOURCE_REF:-main}"

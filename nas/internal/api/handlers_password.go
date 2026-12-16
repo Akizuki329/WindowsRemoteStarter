@@ -1,7 +1,7 @@
 package api
 
 import (
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -9,86 +9,185 @@ import (
 
 	"wrs-nas/internal/config"
 	"wrs-nas/internal/pusher"
-	"wrs-nas/internal/secure"
 )
 
-// handlePassword 密码下发：在线立即反向下发（mTLS）；离线/失败转暂存。
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Save     bool   `json:"save_for_hooks"`
+	UseSaved bool   `json:"use_saved"`
+}
+
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
+	var body loginRequest
+	if decodeBody(r, &body) != nil || (body.UseSaved && (body.Save || body.Username != "" || body.Password != "")) {
+		writeErr(w, 400, codeBadParam, "登录参数错误")
+		return
+	}
+	if !body.UseSaved && (body.Username == "" || body.Password == "") {
+		writeErr(w, 400, codeBadParam, "用户名和密码不能为空")
+		return
+	}
 	s.identityMu.RLock()
 	defer s.identityMu.RUnlock()
 	mac := config.NormalizeMAC(r.PathValue("mac"))
-	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Save     bool   `json:"save_for_hooks"`
-		TTLS     int    `json:"ttl_s"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadParam, "请求体解析失败")
-		return
-	}
-	if body.Password == "" {
-		writeErr(w, http.StatusBadRequest, codeBadParam, "密码不能为空")
-		return
-	}
-	if body.Username == "" {
-		writeErr(w, http.StatusBadRequest, codeBadParam, "用户名不能为空（主机动态注册，无默认用户名）")
-		return
-	}
 	e := s.reg.Get(mac)
-	if e == nil {
-		writeErr(w, http.StatusNotFound, codeHostNotFound, "主机尚未报备")
+	key := e.IdentityKey()
+	if key == "" {
+		writeErr(w, 404, codeHostNotFound, "主机未绑定")
 		return
 	}
 	defer s.lockLogin(mac)()
-	cmdID := newCmdID()
-	s.markAttempt(mac, cmdID, body.Save)
-	s.queue.Delete(mac)
-
-	// 主机在线：按候选地址顺序 fallback 反向下发（多网卡场景首选可达 IP）
-	addrs := e.ListenAddrs()
-	if len(addrs) > 0 {
-		msg := pusher.PasswordMessage{
-			CmdID:    cmdID,
-			Username: body.Username,
-			Password: body.Password,
-			TS:       time.Now().Unix(),
+	client := s.pusher.ForHost(mac, key)
+	for _, addr := range e.ListenAddrs() {
+		state, err := client.Probe(addr)
+		if err != nil {
+			continue
 		}
-		var lastErr error
-		for _, addr := range addrs {
-			status, err := s.deliver(mac, e.IdentityKey(), addr, msg)
-			if err == nil && status == pusher.AckOK {
-				s.NoteCmd(cmdID, "ack_ok", mac)
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "delivery": "delivered", "cmd_id": cmdID,
-				})
-				return
-			}
-			if err == nil {
-				// 主机已收到但处理失败
-				writeErr(w, http.StatusBadGateway, codePushFailed,
-					fmt.Sprintf("主机处理失败（ACK 状态码 %d）", status))
-				return
-			}
-			lastErr = err
-			log.Printf("下发密码到 %s (%s) 失败（尝试下一候选）: %v", mac, addr, err)
+		switch state {
+		case "logged_out", "login_failed": // Windows retains the previous failure until a retry.
+		case "logged_in":
+			writeErr(w, 409, codeBadParam, "Windows 已登录，无需重复登录")
+			return
+		case "logging_in", "awaiting_provider":
+			writeErr(w, 409, codeBadParam, "Windows 正在登录，请稍后再试")
+			return
+		default:
+			writeErr(w, 409, codeBadParam, "无法确认 Windows 登录状态，未发送凭据")
+			return
 		}
-		_ = lastErr
+		id, err := s.startLogin(mac, key, addr, body)
+		if err != nil {
+			if errors.Is(err, errDelivery) {
+				writeErr(w, 502, codePushFailed, err.Error())
+			} else {
+				writeErr(w, 409, codeBadParam, err.Error())
+			}
+			return
+		}
+		s.NoteCmd(id, "ack_ok", mac)
+		go s.watchLogin(mac, key, addr, id, body)
+		writeJSON(w, 200, map[string]any{"ok": true, "delivery": "delivered", "cmd_id": id})
+		return
 	}
+	writeErr(w, 409, codeBadParam, "主机离线或不可达，未发送凭据")
+}
 
-	// 主机离线或连接失败：暂存等待补发
-	ttl := body.TTLS
-	if ttl <= 0 {
-		ttl = s.cfg.PasswordTTLS
+var (
+	errDelivery  = errors.New("登录凭据下发失败或未收到确认")
+	errLoginBusy = errors.New("正在等待上次登录结果，请稍后再试")
+)
+
+// Caller holds lockLogin and has probed this exact address. Do not resend on
+// another interface after an ambiguous ACK.
+func (s *Server) startLogin(mac, key, addr string, req loginRequest) (string, error) {
+	p := s.store
+	p.Lock()
+	if p.attempts[mac] != "" {
+		p.Unlock()
+		return "", errLoginBusy
 	}
-	p := s.queue.SetUntil(mac, cmdID, body.Username, []byte(body.Password), time.Now().Add(time.Duration(ttl)*time.Second))
-	s.NoteCmd(cmdID, "queued", mac)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"delivery":  "queued",
-		"cmd_id":    cmdID,
-		"expire_at": p.ExpireAt.UTC().Format(time.RFC3339),
+	if req.UseSaved {
+		cred := p.Credentials[mac]
+		if cred.Key != key {
+			p.Unlock()
+			return "", errors.New("缺少已确认的自动登录凭据")
+		}
+		req.Username, req.Password = cred.User, cred.Pass
+	}
+	id := newCmdID()
+	p.attempts[mac] = id
+	p.Unlock()
+	ack, err := s.pusher.ForHost(mac, key).SendPassword(addr, pusher.PasswordMessage{
+		CmdID: id, Username: req.Username, Password: req.Password, TS: time.Now().Unix(),
 	})
+	if err != nil || ack != pusher.AckOK {
+		s.endAttempt(mac, id)
+		return "", errDelivery
+	}
+	return id, nil
+}
+
+func (s *Server) endAttempt(mac, id string) {
+	p := s.store
+	p.Lock()
+	defer p.Unlock()
+	if p.attempts[mac] == id {
+		delete(p.attempts, mac)
+	}
+}
+
+func (s *Server) shouldTrack(mac, id string) bool {
+	p := s.store
+	p.Lock()
+	defer p.Unlock()
+	return p.attempts[mac] == id
+}
+
+// Only a failure reported after delivery may invalidate the credential used by
+// this attempt. Clearing credentials or rebinding the host cancels the attempt.
+func (s *Server) invalidateLogin(mac, id string) string {
+	p := s.store
+	p.Lock()
+	defer p.Unlock()
+	if p.attempts[mac] != id {
+		return "superseded"
+	}
+	if err := p.change(func(d *privateData) { delete(d.Credentials, mac) }); err != nil {
+		log.Printf("清除失效凭据失败: %v", err)
+		delete(p.Credentials, mac)
+		return "invalidate_failed"
+	}
+	return "invalidated"
+}
+
+func (s *Server) watchLogin(mac, key, addr, id string, req loginRequest) {
+	outcome := "login_unconfirmed"
+	defer func() {
+		s.NoteCmd(id, outcome, mac)
+		s.endAttempt(mac, id)
+	}()
+	client := s.pusher.ForHost(mac, key)
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); {
+		time.Sleep(2 * time.Second)
+		if !s.shouldTrack(mac, id) {
+			outcome = "superseded"
+			return
+		}
+		state, err := client.Probe(addr)
+		if err != nil {
+			continue
+		}
+		switch state {
+		case "logged_out":
+			return
+		case "login_failed":
+			outcome = "login_failed"
+			if req.UseSaved {
+				outcome = s.invalidateLogin(mac, id)
+			}
+			return
+		case "logged_in":
+			outcome = "logged_in"
+			if !req.Save {
+				return
+			}
+			p := s.store
+			p.Lock()
+			defer p.Unlock()
+			if p.attempts[mac] != id {
+				outcome = "superseded"
+				return
+			}
+			if err := p.change(func(d *privateData) { d.Credentials[mac] = credential{key, req.Username, req.Password} }); err != nil {
+				log.Printf("保存自动登录凭据失败: %v", err)
+				outcome = "save_failed"
+			} else {
+				outcome = "saved"
+			}
+			return
+		}
+	}
 }
 
 // handleStatus 查询密码下发结果。
@@ -115,69 +214,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// flushQueued 主机上线（报备/心跳）后取出暂存密码并补发。
-func (s *Server) flushQueued(mac string) {
-	s.identityMu.RLock()
-	defer s.identityMu.RUnlock()
-	defer s.lockLogin(mac)()
-	p := s.queue.Take(mac)
-	if p == nil {
-		return
-	}
-	if !time.Now().Before(p.ExpireAt) {
-		secure.WipeBytes(p.Password)
-		s.NoteCmd(p.CmdID, "expired", mac)
-		return
-	}
-	e := s.reg.Get(mac)
-	if e == nil {
-		s.NoteCmd(p.CmdID, "failed", "主机不存在")
-		secure.WipeBytes(p.Password)
-		return
-	}
-	addr, ok := e.ListenAddr()
-	if !ok {
-		// 仍无可用地址：放回队列
-		s.queue.SetUntil(mac, p.CmdID, p.Username, p.Password, p.ExpireAt)
-		return
-	}
-	_ = addr
-	defer secure.WipeBytes(p.Password)
-
-	msg := pusher.PasswordMessage{
-		CmdID:    p.CmdID,
-		Username: p.Username,
-		Password: string(p.Password),
-		TS:       time.Now().Unix(),
-	}
-	// 多网卡 fallback：依次尝试所有候选地址
-	for _, a := range e.ListenAddrs() {
-		status, err := s.deliver(mac, e.IdentityKey(), a, msg)
-		if err == nil && status == pusher.AckOK {
-			s.NoteCmd(p.CmdID, "ack_ok", mac)
-			return
-		}
-		if err == nil {
-			s.NoteCmd(p.CmdID, "failed", fmt.Sprintf("主机 ACK 状态码 %d", status))
-			return
-		}
-		log.Printf("补发密码到 %s 失败（尝试下一候选 %s）: %v", mac, a, err)
-	}
-	s.NoteCmd(p.CmdID, "failed", "所有候选地址均不可达")
-}
-
-func (s *Server) deliver(mac, key, addr string, msg pusher.PasswordMessage) (int, error) {
-	client := s.pusher.ForHost(mac, key)
-	prior := ""
-	if s.shouldTrack(mac, msg.CmdID) {
-		prior, _ = client.Probe(addr)
-	}
-	ack, err := client.SendPassword(addr, msg)
-	if err == nil && ack == pusher.AckOK && prior != "" {
-		go s.watchLogin(mac, key, addr, msg, prior)
-	}
-	return ack, err
-}
 func (s *Server) lockLogin(mac string) func() {
 	v, _ := s.loginLocks.LoadOrStore(mac, new(sync.Mutex))
 	m := v.(*sync.Mutex)

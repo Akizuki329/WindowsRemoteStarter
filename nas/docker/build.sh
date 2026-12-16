@@ -27,7 +27,8 @@ if [ -z "$commit" ]; then
     fi
 fi
 commit=$(printf '%.7s' "$commit")
-if [ -n "$commit" ]; then
+# A workspace build may differ from HEAD. Never match a remote commit on update.
+if [ -n "$commit" ] && [ "$commit" != local ]; then
     printf '%s\n' "$commit" | grep -Eq '^[a-f0-9]{7}$'
 fi
 

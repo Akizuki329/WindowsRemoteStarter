@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"wrs-nas/internal/passwordq"
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/bcrypt"
@@ -227,7 +226,7 @@ func TestDesktopAuthenticatedRegistration(t *testing.T) {
 	cert := *fixture.Certificate()
 	cert.Subject.CommonName = testMAC
 	cfg := &config.Config{StateFile: filepath.Join(t.TempDir(), "hosts.json")}
-	s := &Server{cfg: cfg, reg: registry.New(), queue: passwordq.New(time.Minute),
+	s := &Server{cfg: cfg, reg: registry.New(),
 		desktops: desktopSessions{sessions: make(map[string]*desktopSession)}}
 	s.reg.Bind(testMAC, keyID(cert.RawSubjectPublicKeyInfo))
 	report := func(ip, pin string, status int) {

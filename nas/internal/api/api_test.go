@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +21,6 @@ import (
 
 	"wrs-nas/internal/ca"
 	"wrs-nas/internal/config"
-	"wrs-nas/internal/passwordq"
 	"wrs-nas/internal/pusher"
 	"wrs-nas/internal/registry"
 	"wrs-nas/internal/testutil"
@@ -52,7 +52,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	cfg := &config.Config{}
 	cfg.Auth.Users = map[string]string{"admin": string(hash)}
-	cfg.PasswordTTLS = 300
+
 	cfg.HeartbeatIntervalS = 60
 	cfg.HostTTLS = 120
 	cfg.WakeTimeoutS = 300
@@ -82,9 +82,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 
 	reg := registry.New()
-	queue := passwordq.New(time.Minute)
+
 	pushCli := pusher.New(caMgr.Pool(), nasCert)
-	s, err := New(cfg, reg, queue, caMgr, pushCli, nil, nil)
+	s, err := New(cfg, reg, caMgr, pushCli, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,8 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	defer env.host.Close()
 	cert := env.hostCli.Transport.(*http.Transport).TLSClientConfig.Certificates[0]
 
-	states := make(chan string, 1)
+	states := make(chan string, 2)
+	var deliveries atomic.Int32
 	host := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/shutdown":
@@ -409,8 +410,9 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(pusher.AckMessage{CmdID: msg.CmdID})
 			return
 		case "/api/v1/password":
+			deliveries.Add(1)
 			var msg pusher.PasswordMessage
-			if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Password != "win-secret" {
+			if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Username != "win" || msg.Password != "win-secret" {
 				http.Error(w, "invalid", 400)
 				return
 			}
@@ -531,11 +533,36 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	s := env.server
 	url := env.front.URL + "/api/v1/hosts/" + testMAC + "/schedules"
 	input := map[string]any{"name": "backup.ps1", "at": "08:30", "days": 2}
+	checkOptions := func(state string, wantOnline, wantWaiting bool, wantHooks int) {
+		t.Helper()
+		if state != "" {
+			states <- state
+		}
+		resp, raw := doReq(t, env.noCert, "GET", url+"?hooks=1", "admin", "admin-pass", nil)
+		var options scheduleOptions
+		if resp.StatusCode != 200 || json.Unmarshal(raw, &options) != nil || options.Online != wantOnline || options.Waiting != wantWaiting || len(options.Hooks) != wantHooks {
+			t.Fatalf("schedule options in %q: %d %s", state, resp.StatusCode, raw)
+		}
+	}
+	checkOptions("logged_out", true, true, 0)
+	checkOptions("logged_in", true, false, 1)
+	states <- "logged_out"
+	resp, raw = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", input)
+	if resp.StatusCode != 409 {
+		t.Fatalf("accepted hook without session: %s", raw)
+	}
+	states <- "logged_in"
+	resp, raw = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", map[string]any{"name": "missing.ps1", "at": "08:30", "days": 2})
+	if resp.StatusCode != 409 {
+		t.Fatalf("accepted unlisted hook: %s", raw)
+	}
+	states <- "logged_in"
 	resp, raw = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", input)
 	var result struct{ Tasks []task }
 	if resp.StatusCode != 200 || json.Unmarshal(raw, &result) != nil || len(result.Tasks) != 1 {
 		t.Fatalf("create: %s", raw)
 	}
+	states <- "logged_in"
 	resp, _ = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", input)
 	if resp.StatusCode != 409 {
 		t.Fatal("duplicate accepted")
@@ -543,6 +570,65 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	id := result.Tasks[0].ID
 	p := s.store
 	now := time.Date(2026, 12, 14, 8, 30, 0, 0, beijing)
+	update := func(method string, input any, want int) {
+		t.Helper()
+		resp, raw := doReq(t, env.noCert, method, url+"/"+id, "admin", "admin-pass", input)
+		if resp.StatusCode != want {
+			t.Fatalf("%s schedule: %d %s", method, resp.StatusCode, raw)
+		}
+	}
+	if err := s.reg.MarkOffline(testMAC); err != nil {
+		t.Fatal(err)
+	}
+	checkOptions("", false, false, 0)
+	power := map[string]any{"kind": "wake", "at": "07:00", "days": 2}
+	resp, raw = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", power)
+	if resp.StatusCode != 409 {
+		t.Fatalf("offline create: %s", raw)
+	}
+	update("PUT", power, 409)
+	update("PATCH", map[string]bool{"paused": true}, 409)
+	update("DELETE", nil, 409)
+	if len(p.Tasks) != 1 || p.Tasks[id].Paused || p.Tasks[id].Name != "backup.ps1" {
+		t.Fatal("offline changes persisted")
+	}
+	if err := s.reg.Heartbeat(testMAC); err != nil {
+		t.Fatal(err)
+	}
+	states <- "logged_in"
+	update("PUT", map[string]any{"name": "missing.ps1", "at": "08:30", "days": 2}, 409)
+	update("PATCH", map[string]bool{}, 400)
+	update("PATCH", map[string]bool{"paused": true}, 200)
+	update("PUT", map[string]any{"kind": "wake", "at": "08:30", "days": 2}, 200)
+	if v := p.Tasks[id]; !v.Paused || v.Kind != taskWake || v.Name != "" {
+		t.Fatal(v)
+	}
+	s.tick(t.Context(), now)
+	if p.Tasks[id].Last != "" {
+		t.Fatal("paused task dispatched")
+	}
+	resp, raw = doReq(t, env.noCert, "POST", url, "admin", "admin-pass", map[string]any{"kind": "shutdown", "at": "08:30", "days": 2})
+	if resp.StatusCode != 200 {
+		t.Fatalf("paused task blocked new schedule: %s", raw)
+	}
+	update("PATCH", map[string]bool{"paused": false}, 409)
+	if !p.Tasks[id].Paused {
+		t.Fatal("conflicting task resumed")
+	}
+	for other := range p.Tasks {
+		if other != id {
+			resp, _ = doReq(t, env.noCert, "DELETE", url+"/"+other, "admin", "admin-pass", nil)
+			if resp.StatusCode != 200 {
+				t.Fatal("remove conflict")
+			}
+		}
+	}
+	states <- "logged_in"
+	update("PUT", input, 200)
+	states <- "logged_out"
+	update("PATCH", map[string]bool{"paused": false}, 409)
+	states <- "logged_in"
+	update("PATCH", map[string]bool{"paused": false}, 200)
 	s.tick(t.Context(), now.AddDate(0, 0, -1))
 	if p.Tasks[id].Last != "" {
 		t.Fatal("wrong weekday")
@@ -564,6 +650,11 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	if p.Tasks[id].Result != "已启动" {
 		t.Fatal(p.Tasks[id])
 	}
+	states <- "logged_in"
+	update("PUT", input, 200)
+	if p.Tasks[id].Result != "已启动" || p.Tasks[id].Last == "" {
+		t.Fatal("lost run history")
+	}
 	s.tick(t.Context(), now.Add(30*time.Second))
 	p.Lock()
 	busy := p.busy[testMAC]
@@ -575,39 +666,84 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 	v := p.Tasks[id]
 	v.Result = pending
 	p.Tasks[id] = v
-	states <- "logged_out"
-	resp, raw = doReq(t, env.noCert, "POST", env.front.URL+"/api/v1/hosts/"+testMAC+"/password", "admin", "admin-pass", map[string]any{"username": "win", "password": "win-secret", "save_for_hooks": true})
-	if resp.StatusCode != 200 {
-		t.Fatalf("manual delivery: %s", raw)
-	}
-	p.Lock()
-	_, saved := p.Credentials[testMAC]
-	p.Unlock()
-	if saved {
-		t.Fatal("ACK promoted to login success")
-	}
-	states <- "logged_in"
-	for end := time.Now().Add(5 * time.Second); ; {
+	update("PATCH", map[string]bool{"paused": true}, 409)
+	passwordURL := env.front.URL + "/api/v1/hosts/" + testMAC + "/password"
+	save := loginRequest{Username: "win", Password: "win-secret", Save: true}
+	reuse := loginRequest{UseSaved: true}
+	login := func(req loginRequest, prior, after, want string) {
+		t.Helper()
+		states <- prior
+		resp, raw := doReq(t, env.noCert, "POST", passwordURL, "admin", "admin-pass", req)
+		var attempt struct {
+			ID string `json:"cmd_id"`
+		}
+		if resp.StatusCode != 200 || json.Unmarshal(raw, &attempt) != nil || attempt.ID == "" || bytes.Contains(raw, []byte("win-secret")) {
+			t.Fatalf("login: %d %s", resp.StatusCode, raw)
+		}
 		p.Lock()
-		cred := p.Credentials[testMAC]
+		_, saved := p.Credentials[testMAC]
 		p.Unlock()
-		if cred.Pass == "win-secret" {
-			break
+		if req.Save && saved {
+			t.Fatal("ACK promoted to login success")
 		}
-		if time.Now().After(end) {
-			t.Fatal("credential not saved")
+		states <- after
+		for end := time.Now().Add(5 * time.Second); s.shouldTrack(testMAC, attempt.ID); {
+			if time.Now().After(end) {
+				t.Fatal("login still pending")
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
+		s.cmdMu.Lock()
+		outcome := s.cmdLog[attempt.ID].Result
+		s.cmdMu.Unlock()
+		if outcome != want {
+			t.Fatalf("login outcome: got %s, want %s", outcome, want)
+		}
 	}
-	sent, woke := false, false
+	login(save, "logged_out", "login_failed", "login_failed")
+	login(save, "login_failed", "logged_in", "saved")
+	cred := p.Credentials[testMAC]
+	if cred.Pass != "win-secret" {
+		t.Fatal("credentials not saved")
+	}
+	before := deliveries.Load()
+	for _, req := range []loginRequest{reuse, save, {Username: "win", Password: "win-secret"}} {
+		for _, state := range []string{"logged_in", "logging_in", "awaiting_provider", "unknown"} {
+			states <- state
+			resp, raw := doReq(t, env.noCert, "POST", passwordURL, "admin", "admin-pass", req)
+			if resp.StatusCode != 409 || deliveries.Load() != before || p.Credentials[testMAC] != cred {
+				t.Fatalf("unsafe login in %s: %d %s", state, resp.StatusCode, raw)
+			}
+		}
+	}
+	login(reuse, "logged_out", "logged_in", "logged_in")
+	login(reuse, "logged_out", "logged_out", "login_unconfirmed")
+	if p.Credentials[testMAC] != cred {
+		t.Fatal("unconfirmed login revoked saved credential")
+	}
+	login(reuse, "logged_out", "login_failed", "invalidated")
+	if _, ok := p.Credentials[testMAC]; ok {
+		t.Fatal("failed saved credential still active")
+	}
 	states <- "logged_out"
-	if got := s.step(t.Context(), testMAC, []task{v}, &sent, &woke); got != "" || !sent {
+	resp, raw = doReq(t, env.noCert, "POST", passwordURL, "admin", "admin-pass", reuse)
+	if resp.StatusCode != 409 {
+		t.Fatalf("reused invalid credential: %s", raw)
+	}
+	p.Credentials[testMAC] = cred
+	loginID, woke := "", false
+	states <- "logged_out"
+	if got := s.step(t.Context(), testMAC, []task{v}, &loginID, &woke); got != "" || loginID == "" {
 		t.Fatalf("send: %s", got)
 	}
 	states <- "login_failed"
-	if got := s.step(t.Context(), testMAC, []task{v}, &sent, &woke); got != "Windows 登录失败" {
+	if got := s.step(t.Context(), testMAC, []task{v}, &loginID, &woke); got != "Windows 登录失败，已清除失效凭据" {
 		t.Fatalf("failure: %s", got)
 	}
+	if _, ok := p.Credentials[testMAC]; ok {
+		t.Fatal("schedule retained failed credential")
+	}
+	s.endAttempt(testMAC, loginID)
 	resp, _ = doReq(t, env.noCert, "DELETE", url+"/"+id, "admin", "admin-pass", nil)
 	if resp.StatusCode != 200 || len(p.Tasks) != 0 {
 		t.Fatal("delete")
@@ -642,12 +778,12 @@ func TestWindowsProbeHooksAndUpdate(t *testing.T) {
 		}
 		packets := 0
 		s.sendMagic = func(packet []byte) error { packets++; return nil }
-		sent, woke := false, false
+		loginID, woke := "", false
 		step := func(v task, want string) {
 			t.Helper()
-			got := s.step(t.Context(), testMAC, []task{v}, &sent, &woke)
-			if got != want || sent {
-				t.Fatalf("%s: %q, attempted login=%v", v.Kind, got, sent)
+			got := s.step(t.Context(), testMAC, []task{v}, &loginID, &woke)
+			if got != want || loginID != "" {
+				t.Fatalf("%s: %q, attempted login=%v", v.Kind, got, loginID)
 			}
 		}
 		states <- "logged_out"

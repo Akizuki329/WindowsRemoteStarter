@@ -98,9 +98,10 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
 
 .toolbar h2 { font-size: 18px; }
 
-.hosts { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.hosts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; }
 
 .host-card {
+  display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -141,7 +142,45 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
 .host-meta { font-size: 13px; line-height: 1.8; color: #374151; margin-bottom: 12px; }
 .host-meta code { background: #f3f4f6; padding: 1px 6px; border-radius: 4px; }
 
-.host-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.host-menu { position: relative; }
+.host-menu summary { list-style: none; padding: 6px 10px; }
+.host-menu summary::-webkit-details-marker { display: none; }
+.host-menu > div {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  width: 192px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px #0f172a22;
+}
+.host-menu > div .btn {
+  display: block;
+  width: 100%;
+  border: 0;
+  text-align: left;
+  text-decoration: none;
+  padding: 11px 12px;
+}
+.host-menu [data-stop], .host-menu [data-del] { color: var(--err); }
+.host-menu [data-stop] { border-top: 1px solid var(--border); }
+.host-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.host-actions button { padding: 10px 2px; }
+.host-actions [data-refresh] { border-style: dashed; border-color: #cbd5e1; color: var(--muted); }
+.host-actions [data-refresh]:hover { border-color: var(--muted); color: var(--text); }
+.host-actions [data-credential] { grid-column: 1 / -1; color: var(--primary); }
+.host-actions [data-ready="true"] { color: var(--muted); }
+.action-result:not(:empty), [data-update-status]:not(:empty) { margin-top: 10px; }
 
 .action-result { font-size: 13px; color: var(--muted); }
 
@@ -177,6 +216,9 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
   padding: 20px 24px;
   width: 400px;
   max-width: 92vw;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2);
 }
 
@@ -241,29 +283,6 @@ form input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
   gap: 8px;
 }
 
-.login-form {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--border);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.login-form input { flex: 1; min-width: 100px; margin-top: 0; }
-.login-form .remember {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-  margin: 0;
-}
-.login-form .remember input { min-width: 0; width: auto; flex: none; margin: 0; }
-.login-form .login-result { width: 100%; font-size: 13px; color: var(--muted); }
-
 .pw-form input { flex: 1; min-width: 120px; }
 .pw-form .pw-result { width: 100%; font-size: 13px; color: var(--muted); }
 
@@ -293,21 +312,38 @@ section.card { margin-bottom: 16px; }
 .desktop-page #viewport { overflow: auto; width: 100%; height: 70vh; }
 .desktop-page #viewport:empty { display: none; }
 [hidden] { display: none !important; }
-.schedule { display:grid; gap:14px; max-height:60vh; overflow:auto; overflow-wrap:anywhere; }
-.schedule select, .schedule input:not([type=checkbox]) { display:block; width:100%; padding:8px; }
+.schedule { display:grid; gap:14px; max-height:60vh; overflow-y:auto; overflow-x:hidden; overflow-wrap:anywhere;
+  grid-template-columns:minmax(0,1fr); overscroll-behavior:contain; touch-action:pan-y pinch-zoom; }
+.schedule select, .schedule input:not([type=checkbox]) { display:block; width:100%; min-width:0; padding:9px; margin-top:6px; border:1px solid var(--border); border-radius:8px; background:white; }
+#hookFields:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+#hookNotice:empty { display:none; }
+#reloadHooks { justify-self:start; font-size:13px; }
 .schedule #shutdownNote { color:var(--danger, #b42318); }
 .schedule #shutdownNote label { display:block; margin-top:8px; }
-.schedule input[type=checkbox], #rememberDevice { width:auto; }
-.schedule label { white-space:nowrap; }
-.task-row { padding:8px 0; border-bottom:1px solid #8885; }
-.task-row button { float:right; }
+#rememberDevice { width:auto; }
+.schedule input[type=checkbox] { width:17px; height:17px; accent-color:var(--primary); }
+#taskDays { display:grid; grid-template-columns:auto repeat(7,minmax(0,1fr)); align-items:center; }
+#taskDays label { display:grid; justify-items:center; gap:4px; padding:4px; }
+.task-row { display:grid; gap:6px; padding-bottom:12px; border-bottom:1px solid var(--border); font-size:14px; }
+.task-row label { display:flex; align-items:center; gap:8px; cursor:pointer; }
+.task-row input { flex:none; }
+.task-row span { color:var(--primary); }
+.task-row:has(input:not(:checked)) span { color:var(--muted); }
+.task-row [data-remove] { color:var(--err); }
+body:has(.modal-overlay:not([hidden])) { overflow:hidden; }
+
+@media (max-width: 640px) {
+  header, .header-right, .toolbar-right { flex-wrap:wrap; gap:8px; }
+  header { padding:12px 16px; }
+  .header-right .btn { padding:8px 4px; }
+  .modal-card { padding:18px 16px; }
+}
 
 @media (pointer: coarse), (max-width: 640px) {
   /* Keep focused fields at the iOS zoom threshold without disabling pinch zoom. */
   form input:not([type=checkbox]):not([type=radio]), form select, form textarea,
   .schedule input:not([type=checkbox]), .schedule select { font-size: 16px; }
   .modal-card { max-height: 92dvh; overflow-y: auto; }
-  .schedule { grid-template-columns: minmax(0, 1fr); max-height: 60dvh; }
-  .schedule label { white-space: normal; }
+  .schedule { max-height: 60dvh; }
   .schedule input, .schedule select { min-width: 0; max-width: 100%; }
 }
