@@ -297,7 +297,7 @@
     "backup.ps1": {
       "state": "completed",
       "exit_code": 0,
-      "log": "C:\\ProgramData\\WRS\\hooks\\backup.log",
+      "log": "C:\\ProgramData\\WRS\\logs\\backup.log",
       "session": 1
     }
   }

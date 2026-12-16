@@ -35,15 +35,19 @@ std::string GetOsDescription();      // e.g. "Windows 11 Pro 23H2"
 std::string GetCpuDescription();
 unsigned   GetMemoryGb();
 
+// 新建只允许 SYSTEM 与 Administrators 访问的文件（先写临时文件再改名）。
 bool WriteProtectedFile(const std::wstring& path, const std::string& text, bool replace = true);
 
 // ---- paths ----
-// %ProgramData%\WRS\... (falls back to LocalAppData if ProgramData unwritable).
+// %ProgramData%\WRS\... (C:\ProgramData\WRS); 服务与管理工具必须一致。
 std::wstring GetDataDirectory();
 std::wstring GetConfigPath();
 std::wstring GetLogPath();
 std::wstring GetServiceLogPath();
 std::wstring GetManagerLogPath();
+// 已注册 Hook 脚本的托管目录与运行日志目录。
+std::wstring GetHookStoreDirectory();
+std::wstring GetHookLogDirectory();
 
 // ---- logging ----
 enum class LogLevel { Info, Warn, Error };

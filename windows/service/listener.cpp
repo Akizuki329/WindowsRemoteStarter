@@ -215,14 +215,20 @@ std::map<std::string, HookRun> hookRuns;
 std::wstring OpenHookLog(const std::filesystem::path& script, const HookSession& session,
                          const std::wstring& command, HANDLE& file) {
     file = INVALID_HANDLE_VALUE;
-    auto directory = std::filesystem::path(GetDataDirectory()) / L"hooks";
+    auto directory = HookLogDirectory();
     std::error_code ignored;
     std::filesystem::create_directories(directory, ignored);
     auto path = directory / (script.stem().wstring() + L".log");
     SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};   // 允许子进程继承
     file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &attributes,
-                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) return std::wstring();
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(file);
+        file = INVALID_HANDLE_VALUE;
+        return std::wstring();
+    }
     std::string header = "WRS Hook 输出日志\r\n脚本: " + WideToUtf8(script.wstring()) +
         "\r\n启动: " + std::to_string((long long)time(nullptr)) + "\r\n会话: " +
         std::to_string(session.sessionId) + "（" + WideToUtf8(session.user) + "）" +
@@ -240,10 +246,8 @@ HANDLE StartHook(const std::filesystem::path& script, const HookSession& session
         run.error = "无法定位 Windows 系统目录";
         return nullptr;
     }
-    if (!script.is_absolute() || _wcsicmp(script.extension().c_str(), L".ps1") ||
-        script.native().find(L'"') != std::wstring::npos ||
-        GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        run.error = "脚本路径无效（需要固定磁盘上的绝对 .ps1 路径）";
+    if (_wcsicmp(script.extension().c_str(), L".ps1") || script.native().find(L'"') != std::wstring::npos) {
+        run.error = "脚本路径无效";
         return nullptr;
     }
     auto exe = std::filesystem::path(system) / L"WindowsPowerShell\\v1.0\\powershell.exe";
@@ -274,6 +278,7 @@ HANDLE StartHook(const std::filesystem::path& script, const HookSession& session
 // 在“已登录用户桌面 + 提权令牌”里运行已注册的脚本。
 // 没有登录用户、用户不是管理员、拿不到令牌时直接拒绝并给出原因，
 // 绝不在会话 0 里退而求其次地跑（那正是 UAC 类脚本卡死的原因）。
+// 脚本只从托管目录按登记的文件名读取，路径由服务拼接，不接受外部传入的路径。
 bool LaunchRegisteredHook(const Config& config, const std::string& entry, HookRun& run) {
     if (run.process) {
         run.error = "脚本正在执行";
@@ -284,8 +289,7 @@ bool LaunchRegisteredHook(const Config& config, const std::string& entry, HookRu
     run.logPath.clear();
     run.unavailableCode.clear();
     run.state = "failed";
-    std::filesystem::path script(Utf8ToWide(entry));
-    run.name = WideToUtf8(script.filename().wstring());
+    run.name = entry;
 
     HookSession session;
     std::string reason;
@@ -301,22 +305,28 @@ bool LaunchRegisteredHook(const Config& config, const std::string& entry, HookRu
     HookEditLock guard;
     Config current;
     if (!guard.Ready() || !current.Load() || current.ToJson()!=config.ToJson()) {
-        run.error = "配置正在修改、已变化或存在未恢复的签名，请检查管理工具后重试";
+        run.error = "配置正在修改或读取失败，请检查管理工具后重试";
         return false;
     }
     if (!config.HasHookPins(entry)) {
-        run.error = "缺少有效的签名锁定信息，请在管理工具中核对脚本并保存修改";
+        run.error = "缺少有效的签名锁定信息，请删除后重新导入脚本";
+        return false;
+    }
+    std::wstring why;
+    if (!EnsureHookStore(why, false)) {
+        run.error = "托管目录不可用：" + WideToUtf8(why);
         return false;
     }
     auto locked = std::make_unique<LockedScript>();
-    auto hash = locked->Hash(script, true);
+    auto hash = locked->Hash(Utf8ToWide(entry));
     if (hash.empty() || hash != config.hookHashes.at(entry)) {
-        run.error = "脚本已更改或无法锁定，请核对路径和内容后重新授权";
+        run.error = "脚本缺失、已被修改或托管目录异常，请删除后重新导入（" + WideToUtf8(locked->failure) + "）";
         return false;
     }
+    auto script = HookScriptPath(Utf8ToWide(entry));
     auto sig = InspectSignature(script);
     if (sig.status != "Valid" || sig.pin != config.hookSigners.at(entry)) {
-        run.error = "签名无效、发布者未受信任或签名者已更改";
+        run.error = "签名无效、发布者未受信任或签名者已更改，请删除后重新导入";
         return false;
     }
     run.locked = std::move(locked);
@@ -400,27 +410,25 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
                 }
                 bool requested = false;
                 for (const auto& entry : config.hooks) {
-                    std::filesystem::path script(Utf8ToWide(entry));
-                    auto name = WideToUtf8(script.filename().wstring());
                     auto& run = hookRuns[entry];
                     run.Refresh();
                     if (listHooks) {
-                        names.push_back(json::Value::StrVal(name));
+                        names.push_back(json::Value::StrVal(entry));
                         auto info = json::Value::MakeObject();
                         info.set("state", json::Value::StrVal(run.state));
                         if (run.hasExitCode) info.set("exit_code", json::Value::IntVal(run.exitCode));
                         if (!run.error.empty()) info.set("error", json::Value::StrVal(run.error));
                         if (!run.logPath.empty()) info.set("log", json::Value::StrVal(run.logPath));
                         if (run.launched) info.set("session", json::Value::IntVal((long long)run.sessionId));
-                        statuses.set(name, info);
-                    } else if (input["name"].asString() == name) {
+                        statuses.set(entry, info);
+                    } else if (input["name"].asString() == entry) {
                         requested = true;
                         if (!available) {
                             run.error = probeReason;
                             run.unavailableCode = HookSessionCode(probeStatus);
                             run.state = "unavailable";
                             message = probeReason;
-                            Log(LogLevel::Warn, "hook: 拒绝运行 %s：%s", name.c_str(),
+                            Log(LogLevel::Warn, "hook: 拒绝运行 %s：%s", entry.c_str(),
                                 probeReason.c_str());
                         } else {
                             ok = LaunchRegisteredHook(config, entry, run);
@@ -434,9 +442,9 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
                     }
                 }
                 if (listHooks) ok = true;
-                else if (!requested) message = "脚本未注册，请先在管理工具里保存";
+                else if (!requested) message = "脚本未注册，请先在管理工具里导入";
             } else {
-                message = loaded ? "请求格式无效" : "配置读取失败";
+                message = loaded ? "请求格式无效" : "配置读取失败：" + config.loadError;
             }
 
             result.set("ok", json::Value::BoolVal(ok));
@@ -576,14 +584,15 @@ void HandleConnection(SOCKET s, SSL_CTX* ctx, IPasswordReceiver* receiver, HANDL
 
 } // namespace
 
-std::string LocalHookTrial(const std::string& path, bool start) {
+std::string LocalHookTrial(const std::string& name, bool start) {
     std::lock_guard<std::mutex> guard(hookMutex);
     Config config;
-    if (!config.Load() || std::find(config.hooks.begin(), config.hooks.end(), path) == config.hooks.end())
-        return "脚本未注册，请先保存";
-    auto& run = hookRuns[path];
+    if (!config.Load()) return "配置读取失败：" + config.loadError;
+    if (std::find(config.hooks.begin(), config.hooks.end(), name) == config.hooks.end())
+        return "脚本未注册，请先导入";
+    auto& run = hookRuns[name];
     run.Refresh();
-    if (start) LaunchRegisteredHook(config, path, run);
+    if (start) LaunchRegisteredHook(config, name, run);
     if (run.process) return "执行中";
     std::string logSuffix = run.logPath.empty() ? std::string() : " · 日志 " + run.logPath;
     if (!run.error.empty()) return run.error + logSuffix;

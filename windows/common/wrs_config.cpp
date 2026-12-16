@@ -1,25 +1,15 @@
 #include "wrs_config.h"
 
+#include "wrs_hook.h"
 #include "wrs_json.h"
 #include "wrs_util.h"
 
 #include <windows.h>
 #include <sddl.h>
 #include <cstdio>
+#include <cstring>
 
 namespace wrs {
-
-static std::string ReadAllText(const std::wstring& path) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return {};
-    std::string out;
-    char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0) out.append(buf, n);
-    CloseHandle(h);
-    return out;
-}
 
 Config Config::FromJson(const std::string& text, bool* ok) {
     Config c;
@@ -33,15 +23,25 @@ Config Config::FromJson(const std::string& text, bool* ok) {
     if (auto* p = v.find("nas_lan_port"); p && p->isNumber() && p->asInt() > 0 && p->asInt() <= 65535)
         c.nas_lan_port = static_cast<int>(p->asInt());
     if (auto* p = v.find("hooks"); p && p->isArray()) {
-        for (size_t i = 0; i < p->size(); ++i)
-            if ((*p)[i].isString()) c.hooks.push_back((*p)[i].asString());
+        for (size_t i = 0; i < p->size(); ++i) {
+            if (!(*p)[i].isString()) continue;
+            auto entry = (*p)[i].asString();
+            if (!ValidHookName(Utf8ToWide(entry))) {
+                c.legacyHooks.push_back(entry);   // 旧版绝对路径：不再执行，保存时丢弃
+                continue;
+            }
+            bool duplicate = false;
+            for (const auto& kept : c.hooks)
+                if (_stricmp(kept.c_str(), entry.c_str()) == 0) { duplicate = true; break; }
+            if (!duplicate) c.hooks.push_back(entry);
+        }
     }
-    for (const auto& path : c.hooks) {
+    for (const auto& name : c.hooks) {
         auto read = [&](const char* field, auto& map) {
             if (auto obj = v.find(field)) {
-                if (!obj->isObject()) map[path] = "";
-                else if (auto item = obj->find(path))
-                    map[path] = item->isString() ? item->asString() : "";
+                if (!obj->isObject()) map[name] = "";
+                else if (auto item = obj->find(name))
+                    map[name] = item->isString() ? item->asString() : "";
             }
         };
         read("hook_hashes", c.hookHashes);
@@ -84,13 +84,13 @@ std::string Config::ToJson() const {
     json::Value o = json::Value::MakeObject();
     o.set("nas_lan_ip", json::Value::StrVal(nas_lan_ip));
     auto scripts = json::Value::MakeArray();
-    for (const auto& path : hooks) scripts.push_back(json::Value::StrVal(path));
+    for (const auto& name : hooks) scripts.push_back(json::Value::StrVal(name));
     o.set("hooks", scripts);
     auto hashes = json::Value::MakeObject();
-    for (const auto& [path, hash] : hookHashes) hashes.set(path, json::Value::StrVal(hash));
+    for (const auto& [name, hash] : hookHashes) hashes.set(name, json::Value::StrVal(hash));
     o.set("hook_hashes", hashes);
     auto signers = json::Value::MakeObject();
-    for (const auto& [path, pin] : hookSigners) signers.set(path, json::Value::StrVal(pin));
+    for (const auto& [name, pin] : hookSigners) signers.set(name, json::Value::StrVal(pin));
     o.set("hook_signers", signers);
     o.set("hook_signing_cert", json::Value::StrVal(hookSigningCert));
     o.set("adapter_mac", json::Value::StrVal(adapter_mac));
@@ -105,26 +105,55 @@ std::string Config::ToJson() const {
     return o.Dump();
 }
 
-bool Config::HasHookPins(const std::string& path) const {
+bool Config::HasHookPins(const std::string& name) const {
     auto valid = [](const std::string& digest) {
         return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos;
     };
-    auto h = hookHashes.find(path), s = hookSigners.find(path);
+    auto h = hookHashes.find(name), s = hookSigners.find(name);
     return h != hookHashes.end() && s != hookSigners.end() &&
            valid(h->second) && valid(s->second);
 }
 
 bool Config::Load() {
-    std::string text = ReadAllText(GetConfigPath());
-    if (text.empty()) return false;
+    loadError.clear();
+    std::wstring why;
+    std::string text;
+    if (!ReadProtectedFile(GetConfigPath(), text, &why)) {
+        bool missing = GetFileAttributesW(GetConfigPath().c_str()) == INVALID_FILE_ATTRIBUTES &&
+                       GetLastError() == ERROR_FILE_NOT_FOUND;
+        loadError = missing ? "配置文件不存在" : "配置文件无法安全读取：" + WideToUtf8(why);
+        return false;
+    }
+    if (!TrustedPath(GetDataDirectory(), true, &why)) {
+        loadError = "数据目录权限异常：" + WideToUtf8(why);
+        return false;
+    }
     bool ok = false;
     Config c = FromJson(text, &ok);
-    if (ok) *this = c;
-    return ok;
+    if (!ok) {
+        loadError = "配置文件格式无效";
+        return false;
+    }
+    *this = c;
+    return true;
 }
 
 bool Config::Save() const {
-    return WriteProtectedFile(GetConfigPath(), ToJson());
+    saveError.clear();
+    auto text = ToJson();
+    if (!WriteProtectedFile(GetConfigPath(), text)) {
+        saveError = "无法写入配置文件（需要管理员权限）";
+        Log(LogLevel::Error, "保存配置失败：%s", saveError.c_str());
+        return false;
+    }
+    std::wstring why;
+    std::string check;
+    if (!ReadProtectedFile(GetConfigPath(), check, &why) || check != text) {
+        saveError = "配置文件写入后校验失败：" + WideToUtf8(why);
+        Log(LogLevel::Error, "保存配置失败：%s", saveError.c_str());
+        return false;
+    }
+    return true;
 }
 
 } // namespace wrs

@@ -51,7 +51,7 @@ void RunServiceWorker(HANDLE stopEvent) {
 
     Config cfg;
     if (!cfg.Load())
-        Log(LogLevel::Warn, "配置加载失败，使用默认值");
+        Log(LogLevel::Warn, "配置加载失败（%s），使用默认值", cfg.loadError.c_str());
 
     const auto& mac = cfg.adapter_mac;
     if (mac.empty()) {

@@ -21,8 +21,9 @@ namespace wrs {
 
 bool WriteProtectedFile(const std::wstring& path, const std::string& text, bool replace) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
+    // 所有者固定为 Administrators：非提权进程无法创建，之后也无法自行改权限。
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr))
+            L"O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr))
         return false;
     SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
     auto temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
@@ -236,26 +237,16 @@ unsigned GetMemoryGb() {
 // paths
 // ---------------------------------------------------------------------------
 static std::wstring GetBaseDataDir() {
+    // 服务与管理工具必须落在同一目录，因此不做按用户回退。
     wchar_t programData[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"ProgramData", programData, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        std::wstring dir = programData;
-        dir += L"\\WRS";
-        return dir;
-    }
-    wchar_t localAppData[MAX_PATH] = {};
-    n = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        std::wstring dir = localAppData;
-        dir += L"\\WRS";
-        return dir;
-    }
+    if (n > 0 && n < MAX_PATH) return std::wstring(programData) + L"\\WRS";
     return L"C:\\ProgramData\\WRS";
 }
 
 std::wstring GetDataDirectory() {
     std::wstring dir = GetBaseDataDir();
-    // ProgramData (or LOCALAPPDATA) already exists, so a single level is enough;
+    // ProgramData already exists, so a single level is enough;
     // still walk parents defensively in case the base path is unusual.
     for (size_t i = 2; i < dir.size(); ++i) {
         if (dir[i] == L'\\')
@@ -265,10 +256,13 @@ std::wstring GetDataDirectory() {
     return dir;
 }
 
-std::wstring GetConfigPath()      { return GetDataDirectory() + L"\\config.json"; }
-std::wstring GetLogPath()         { return GetDataDirectory(); }
-std::wstring GetServiceLogPath()  { return GetDataDirectory() + L"\\wrs-service.log"; }
-std::wstring GetManagerLogPath()  { return GetDataDirectory() + L"\\wrs-manager.log"; }
+std::wstring GetConfigPath()         { return GetDataDirectory() + L"\\config.json"; }
+std::wstring GetLogPath()            { return GetDataDirectory(); }
+std::wstring GetServiceLogPath()     { return GetDataDirectory() + L"\\wrs-service.log"; }
+std::wstring GetManagerLogPath()     { return GetDataDirectory() + L"\\wrs-manager.log"; }
+// 已注册脚本只从这里读取；目录本身由 EnsureHookStore 创建。
+std::wstring GetHookStoreDirectory() { return GetDataDirectory() + L"\\HookScripts"; }
+std::wstring GetHookLogDirectory()   { return GetDataDirectory() + L"\\logs"; }
 
 // ---------------------------------------------------------------------------
 // logging

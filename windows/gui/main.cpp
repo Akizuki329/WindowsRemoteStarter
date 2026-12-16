@@ -99,6 +99,10 @@ void LoadAdapters(HWND hwnd, const std::string& savedMac) {
 }
 
 bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
+    if (!IsElevated()) {
+        AppendLog(hwnd, L"保存配置需要管理员权限。请关闭后以管理员身份重新运行。");
+        return false;
+    }
     auto selected = SendDlgItemMessageW(hwnd, IDC_MAC, CB_GETCURSEL, 0, 0);
     if (selected == CB_ERR && requireAdapter && cfg.adapter_mac.empty()) {
         LoadAdapters(hwnd, cfg.adapter_mac);
@@ -140,7 +144,7 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
     wrs::HookEditLock guard;
     wrs::Config latest;
     if (!guard.Ready()) {
-        AppendLog(hwnd,L"请等待 Hook 保存完成或恢复未完成的更改。");
+        AppendLog(hwnd, L"另一个管理工具正在保存配置，请稍后重试。");
         return false;
     }
     if (latest.Load()) {
@@ -150,14 +154,55 @@ bool SaveConfigFromDlg(HWND hwnd, wrs::Config& cfg, bool requireAdapter) {
         cfg.hookSigningCert=latest.hookSigningCert;
     } else if (GetFileAttributesW(wrs::GetConfigPath().c_str())!=INVALID_FILE_ATTRIBUTES ||
                GetLastError()!=ERROR_FILE_NOT_FOUND) {
-        AppendLog(hwnd,L"现有配置读取失败，已取消保存。");
+        AppendLog(hwnd, L"现有配置读取失败，已取消保存：" + wrs::Utf8ToWide(latest.loadError));
         return false;
     }
     if (cfg.Save()) {
         return true;
     }
-    AppendLog(hwnd, L"配置写入失败：" + wrs::GetConfigPath());
+    AppendLog(hwnd, L"配置写入失败：" + wrs::Utf8ToWide(cfg.saveError));
     return false;
+}
+
+// 读取配置用于编辑：文件不存在（首次使用）视为成功。
+bool LoadConfigForEdit(HWND hwnd, wrs::Config& cfg) {
+    if (cfg.Load()) return true;
+    if (GetFileAttributesW(wrs::GetConfigPath().c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetLastError() == ERROR_FILE_NOT_FOUND)
+        return true;
+    AppendLog(hwnd, L"配置读取失败：" + wrs::Utf8ToWide(cfg.loadError));
+    return false;
+}
+
+// 配置或数据目录的权限异常时，让管理员确认后修复：
+// 文件重置为仅 Administrators 与 SYSTEM 可访问，目录只把所有者改为 Administrators。
+void OfferConfigRepair(HWND hwnd, wrs::Config& cfg) {
+    auto config = wrs::GetConfigPath();
+    auto dataDir = wrs::GetDataDirectory();
+    std::wstring configWhy, dirWhy;
+    bool configExists = GetFileAttributesW(config.c_str()) != INVALID_FILE_ATTRIBUTES;
+    bool configTrusted = !configExists || wrs::TrustedPath(config, false, &configWhy);
+    bool dirTrusted = wrs::TrustedPath(dataDir, true, &dirWhy);
+    if (configTrusted && dirTrusted) return;
+    if ((!configTrusted && !wrs::OwnerIsSelfOrTrusted(config)) ||
+        (!dirTrusted && !wrs::OwnerIsSelfOrTrusted(dataDir))) {
+        AppendLog(hwnd, L"配置或数据目录由其他账户创建，无法确认内容来源，已停止读取：" +
+                            (configTrusted ? dataDir : config) +
+                            L"。请以管理员身份处理该对象（takeown 后删除），再重新打开本工具。");
+        return;
+    }
+    std::wstring text = L"配置权限异常：" + wrs::Utf8ToWide(cfg.loadError) + L"\n\n";
+    if (!configTrusted) text += config + L"：" + configWhy + L"\n";
+    if (!dirTrusted) text += dataDir + L"：" + dirWhy + L"\n";
+    text += L"\n是否修复？文件会重置为仅 Administrators 与 SYSTEM 可访问；目录只改所有者，不改权限列表。";
+    if (MessageBoxW(hwnd, text.c_str(), L"WRS 主机管理工具", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES)
+        return;
+    std::wstring failure;
+    bool fixed = true;
+    if (!dirTrusted) fixed = wrs::RepairProtectedObject(dataDir, true, false, failure);
+    if (fixed && !configTrusted) fixed = wrs::RepairProtectedObject(config, false, true, failure);
+    if (!fixed || !cfg.Load())
+        AppendLog(hwnd, L"配置权限修复未完成：" + (failure.empty() ? wrs::Utf8ToWide(cfg.loadError) : failure));
 }
 
 constexpr wchar_t kUrlTip[] = L"如果服务器使用 Let's Encrypt（LE）证书，请在此填写包含证书域名的 HTTPS 地址。";
@@ -179,50 +224,24 @@ void AddTips(HWND hwnd) {
     }
 }
 
-// The append position denotes registration; other positions replace one entry.
-std::wstring TrialRequest(const std::string&, bool);
+// 试运行接口：S<名称> 查询状态，R<名称> 启动；":capabilities" 查询服务能力。
+std::wstring TrialRequest(const std::string& name, bool start);
 
-bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
-    auto value = DlgText(hwnd, IDC_HOOKS);
-    std::filesystem::path path(value);
-    DWORD attrs = GetFileAttributesW(value.c_str());
-    if (!path.is_absolute() || value.size() < 3 || value[1] != L':' ||
-        _wcsicmp(path.extension().c_str(), L".ps1") || attrs == INVALID_FILE_ATTRIBUTES ||
-        (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        MessageBoxW(hwnd, L"请填写本地 .ps1 脚本的绝对路径。", L"Hook 路径", MB_ICONINFORMATION);
-        return false;
-    }
-    for (size_t i = 0; i < cfg.hooks.size(); ++i) {
-        std::filesystem::path registered(wrs::Utf8ToWide(cfg.hooks[i]));
-        if (i != index && !_wcsicmp(registered.filename().c_str(), path.filename().c_str())) {
-            MessageBoxW(hwnd, L"已有同名脚本。请修改已注册项或更换脚本名称。", L"Hook 路径", MB_ICONINFORMATION);
-            return false;
-        }
-    }
-    if (!IsElevated()) {
-        MessageBoxW(hwnd, L"请以管理员身份注册或修改 Hook。", L"Hook", MB_ICONERROR);
-        return false;
-    }
-    auto key = wrs::WideToUtf8(value);
-    auto old = index < cfg.hooks.size() ? cfg.hooks[index] : std::string();
-    if (TrialRequest(":capabilities",false) != L"hook-signing-v2/" + wrs::Utf8ToWide(wrs::version::Full())) {
-        MessageBoxW(hwnd,L"请同步升级并启动支持签名验证的服务。降级前请备份配置，旧版会丢失签名保护。",
-                    L"服务版本不兼容",MB_ICONERROR);
-        return false;
-    }
-    if (TrialRequest(key,false) == L"执行中" || (!old.empty() && old!=key && TrialRequest(old,false)==L"执行中")) {
-        MessageBoxW(hwnd,L"脚本正在执行，请稍后重试。",L"Hook",MB_ICONWARNING);
-        return false;
-    }
-    return wrs::RegisterScript(hwnd,cfg,index,key);
+bool ServiceSupportsHooks(HWND hwnd) {
+    if (TrialRequest(":capabilities", false) ==
+        std::wstring(wrs::kHookCapability) + L"/" + wrs::Utf8ToWide(wrs::version::Full()))
+        return true;
+    MessageBoxW(hwnd, L"请同步升级并启动支持脚本托管的服务（服务与管理工具版本需一致）。", L"服务版本不兼容",
+                MB_ICONERROR);
+    return false;
 }
 
-std::wstring TrialRequest(const std::string& path, bool start) {
+std::wstring TrialRequest(const std::string& name, bool start) {
     if (!WaitNamedPipeW(wrs::kTrialPipe, 500)) return L"无法连接试运行接口，请确认新版服务已启动。";
     HANDLE pipe = CreateFileW(wrs::kTrialPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                               OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) return L"无法连接服务，请以管理员身份运行管理工具。";
-    std::string request = (start ? "R" : "S") + path;
+    std::string request = (start ? "R" : "S") + name;
     DWORD n = 0;
     char reply[2048]{};
     bool ok = WriteFile(pipe, request.data(), static_cast<DWORD>(request.size()), &n, nullptr) &&
@@ -233,12 +252,20 @@ std::wstring TrialRequest(const std::string& path, bool start) {
 
 void SelectHook(HWND hwnd, wrs::Config& cfg, int index) {
     bool selected = index >= 0 && static_cast<size_t>(index) < cfg.hooks.size();
-    SetDlgItemTextW(hwnd, IDC_HOOKS, selected ? wrs::Utf8ToWide(cfg.hooks[index]).c_str() : L"");
     KillTimer(hwnd, 1);
     SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"");
-    if (selected && !cfg.HasHookPins(cfg.hooks[index]))
-        SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请核对脚本并点击“保存修改”完成签名锁定。");
-    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE, IDC_HOOK_TRIAL})
+    std::wstring state;
+    if (selected) {
+        std::wstring detail;
+        switch (wrs::CheckScript(cfg, cfg.hooks[index], detail)) {
+        case wrs::HookState::Ok: state = L"正常"; break;
+        case wrs::HookState::Missing: state = L"文件缺失，请重新导入"; break;
+        case wrs::HookState::Tampered: state = L"已被篡改，请删除后重新导入"; break;
+        default: state = L"无法读取（" + detail + L"）"; break;
+        }
+    }
+    SetDlgItemTextW(hwnd, IDC_HOOK_SIGNER, state.c_str());
+    for (int id : {IDC_HOOK_REMOVE, IDC_HOOK_TRIAL})
         EnableWindow(GetDlgItem(hwnd, id), selected);
 }
 
@@ -247,11 +274,16 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_INITDIALOG) {
         cfg = reinterpret_cast<wrs::Config*>(lp);
         SetWindowLongPtrW(hwnd, DWLP_USER, lp);
-        for (const auto& path : cfg->hooks)
+        for (const auto& name : cfg->hooks)
             SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_ADDSTRING, 0,
-                                reinterpret_cast<LPARAM>(wrs::Utf8ToWide(path).c_str()));
+                                reinterpret_cast<LPARAM>(wrs::Utf8ToWide(name).c_str()));
         SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_SETCURSEL, 0, 0);
         SelectHook(hwnd, *cfg, 0);
+        if (!cfg->legacyHooks.empty()) {
+            std::wstring text = L"以下旧版条目按路径登记，已不再执行，请重新导入：";
+            for (const auto& legacy : cfg->legacyHooks) text += L"\n" + wrs::Utf8ToWide(legacy);
+            MessageBoxW(hwnd, text.c_str(), L"已注册 Hook", MB_ICONWARNING);
+        }
         return TRUE;
     }
     if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
@@ -260,8 +292,8 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if ((msg != WM_COMMAND && msg != WM_TIMER) || !cfg) return FALSE;
     if (msg == WM_COMMAND && LOWORD(wp) == IDC_HOOK_CERT) {
-        if (IsElevated()) wrs::ChangeSigningCertificate(hwnd,*cfg);
-        else MessageBoxW(hwnd,L"请以管理员身份运行。",L"Hook",MB_ICONERROR);
+        if (IsElevated()) wrs::ChangeSigningCertificate(hwnd, *cfg);
+        else MessageBoxW(hwnd, L"请以管理员身份运行。", L"Hook 脚本", MB_ICONERROR);
         return TRUE;
     }
     int index = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_GETCURSEL, 0, 0));
@@ -272,10 +304,17 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_TIMER || LOWORD(wp) == IDC_HOOK_TRIAL) {
         bool start = msg == WM_COMMAND;
-        if (start && (DlgText(hwnd, IDC_HOOKS) != wrs::Utf8ToWide(cfg->hooks[index]) ||
-            !cfg->HasHookPins(cfg->hooks[index]))) {
-            SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请先保存修改，再试运行。");
-            return TRUE;
+        if (start) {
+            std::wstring detail;
+            if (!IsElevated()) {
+                SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请以管理员身份运行。");
+                return TRUE;
+            }
+            if (!ServiceSupportsHooks(hwnd)) return TRUE;
+            if (wrs::CheckScript(*cfg, cfg->hooks[index], detail) != wrs::HookState::Ok) {
+                SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"脚本不可用，请删除后重新导入。");
+                return TRUE;
+            }
         }
         auto status = TrialRequest(cfg->hooks[index], start);
         SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, status.c_str());
@@ -283,29 +322,27 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         else KillTimer(hwnd, 1);
         return TRUE;
     }
-    auto updated = *cfg;
-    if (LOWORD(wp) == IDC_HOOK_UPDATE) {
-        if (!SaveHook(hwnd, updated, index)) return TRUE;
-    } else if (LOWORD(wp) == IDC_HOOK_REMOVE) {
-        updated.hookSigners.erase(updated.hooks[index]);
-        updated.hookHashes.erase(updated.hooks[index]);
-        updated.hooks.erase(updated.hooks.begin() + index);
-        wrs::HookEditLock guard;
-        wrs::Config latest;
-        if (!guard.Ready() || !latest.Load() || latest.ToJson()!=cfg->ToJson() || !updated.Save()) {
-            MessageBoxW(hwnd, L"删除失败，请检查配置文件的写入权限。", L"已注册 Hook", MB_ICONERROR);
+    if (LOWORD(wp) == IDC_HOOK_REMOVE) {
+        auto name = wrs::Utf8ToWide(cfg->hooks[index]);
+        if (MessageBoxW(hwnd, (L"删除 " + name + L"？\n\n托管目录中的脚本文件会一并删除，之后只能重新导入。").c_str(),
+                        L"删除 Hook", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES)
+            return TRUE;
+        if (!IsElevated()) {
+            MessageBoxW(hwnd, L"请以管理员身份运行。", L"Hook 脚本", MB_ICONERROR);
             return TRUE;
         }
-    } else return FALSE;
-    *cfg = std::move(updated);
-    SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_DELETESTRING, index, 0);
-    if (LOWORD(wp) == IDC_HOOK_UPDATE)
-        SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_INSERTSTRING, index,
-                            reinterpret_cast<LPARAM>(wrs::Utf8ToWide(cfg->hooks[index]).c_str()));
-    if (index >= static_cast<int>(cfg->hooks.size())) --index;
-    SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_SETCURSEL, index, 0);
-    SelectHook(hwnd, *cfg, index);
-    return TRUE;
+        if (TrialRequest(cfg->hooks[index], false) == L"执行中") {
+            MessageBoxW(hwnd, L"脚本正在执行，请稍后重试。", L"Hook 脚本", MB_ICONWARNING);
+            return TRUE;
+        }
+        if (!wrs::RemoveScript(hwnd, *cfg, index)) return TRUE;
+        SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_DELETESTRING, index, 0);
+        if (index >= static_cast<int>(cfg->hooks.size())) --index;
+        SendDlgItemMessageW(hwnd, IDC_HOOK_LIST, LB_SETCURSEL, index, 0);
+        SelectHook(hwnd, *cfg, index);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 // ---------------------------------------------------------------------------
@@ -535,10 +572,9 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return TRUE;
 
     case WM_INITDIALOG: {
-        if (IsElevated()) wrs::RecoverScript(hwnd);
         wrs::SetLogFile(wrs::GetManagerLogPath());
         wrs::Config cfg;
-        cfg.Load();
+        if (!cfg.Load() && IsElevated()) OfferConfigRepair(hwnd, cfg);
         g_titleBase = L"WRS 主机管理工具 " + wrs::Utf8ToWide(wrs::version::Full());
         SetWindowTextW(hwnd, g_titleBase.c_str());
         AddTips(hwnd);
@@ -557,6 +593,9 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         } else {
             AppendLog(hwnd, L"警告：未获得管理员权限，服务管理与更新不可用。请关闭后以管理员身份重新运行。");
         }
+        if (!cfg.legacyHooks.empty())
+            AppendLog(hwnd, L"有 " + std::to_wstring(cfg.legacyHooks.size()) +
+                                L" 个旧版 Hook 条目已停用，请在“查看已注册”中重新导入。");
         if (!g_restoreToken.empty()) {
             AppendLog(hwnd, L"更新完成，正在恢复更新前的服务状态（" + g_restoreToken + L"）…");
             RestoreServiceState(hwnd, g_restoreToken);
@@ -574,13 +613,16 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case IDC_LAN_TIP:
             MessageBoxW(hwnd, id == IDC_URL_TIP ? kUrlTip : kLanTip, L"连接设置", MB_ICONINFORMATION);
             break;
-        case IDC_HOOK_REGISTER:
-            if (SaveHook(hwnd, cfg, cfg.hooks.size())) {
-                SetDlgItemTextW(hwnd, IDC_HOOKS, L"");
-                AppendLog(hwnd, L"已注册 Hook：" + wrs::Utf8ToWide(cfg.hooks.back()));
+        case IDC_HOOK_IMPORT:
+            if (!IsElevated()) {
+                MessageBoxW(hwnd, L"导入 Hook 需要管理员权限。", L"Hook 脚本", MB_ICONERROR);
+                break;
             }
+            if (!LoadConfigForEdit(hwnd, cfg) || !ServiceSupportsHooks(hwnd)) break;
+            if (wrs::ImportScript(hwnd, cfg)) AppendLog(hwnd, L"已导入 Hook：" + wrs::Utf8ToWide(cfg.hooks.back()));
             break;
         case IDC_HOOK_VIEW:
+            if (!LoadConfigForEdit(hwnd, cfg)) break;
             DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_HOOK_MANAGER),
                             hwnd, HookManagerProc, reinterpret_cast<LPARAM>(&cfg));
             break;
