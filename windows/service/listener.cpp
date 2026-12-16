@@ -232,7 +232,7 @@ std::wstring OpenHookLog(const std::filesystem::path& script, const HookSession&
     return path.wstring();
 }
 
-HANDLE StartHook(const std::filesystem::path& script, int mode, const HookSession& session,
+HANDLE StartHook(const std::filesystem::path& script, const HookSession& session,
                  HookRun& run) {
     wchar_t system[MAX_PATH]{};
     UINT length = GetSystemDirectoryW(system, MAX_PATH);
@@ -248,7 +248,7 @@ HANDLE StartHook(const std::filesystem::path& script, int mode, const HookSessio
     }
     auto exe = std::filesystem::path(system) / L"WindowsPowerShell\\v1.0\\powershell.exe";
     std::wstring command = L"\"" + exe.wstring() + L"\" -NoProfile -NonInteractive " +
-                           (mode == 2 ? L"-ExecutionPolicy AllSigned " : mode ? L"-ExecutionPolicy RemoteSigned " : L"") +
+                           L"-ExecutionPolicy AllSigned "
                            L"-File \"" + script.wstring() + L"\"";
     HANDLE logFile = INVALID_HANDLE_VALUE;
     std::wstring logPath = OpenHookLog(script, session, command, logFile);
@@ -304,29 +304,23 @@ bool LaunchRegisteredHook(const Config& config, const std::string& entry, HookRu
         run.error = "配置正在修改、已变化或存在未恢复的签名，请检查管理工具后重试";
         return false;
     }
-    auto approval = config.hookHashes.find(entry);
-    int mode = config.HookMode(entry);
-    if (mode < 0) {
-        run.error = "签名配置异常，请重新保存";
+    if (!config.HasHookPins(entry)) {
+        run.error = "缺少有效的签名锁定信息，请在管理工具中核对脚本并保存修改";
         return false;
     }
-    if (mode) {
-        auto locked = std::make_unique<LockedScript>();
-        auto hash = locked->Hash(script, mode == 2);
-        if (hash.empty() || hash != approval->second) {
-            run.error = "脚本已更改或无法锁定，请核对路径和内容后重新授权";
-            return false;
-        }
-        if (mode == 2) {
-            auto sig = InspectSignature(script);
-            if (sig.status != "Valid" || sig.pin != config.hookSigners.at(entry)) {
-                run.error = "签名无效、发布者未受信任或签名者已更改";
-                return false;
-            }
-        }
-        run.locked = std::move(locked);
+    auto locked = std::make_unique<LockedScript>();
+    auto hash = locked->Hash(script, true);
+    if (hash.empty() || hash != config.hookHashes.at(entry)) {
+        run.error = "脚本已更改或无法锁定，请核对路径和内容后重新授权";
+        return false;
     }
-    run.process = StartHook(script, mode, session, run);
+    auto sig = InspectSignature(script);
+    if (sig.status != "Valid" || sig.pin != config.hookSigners.at(entry)) {
+        run.error = "签名无效、发布者未受信任或签名者已更改";
+        return false;
+    }
+    run.locked = std::move(locked);
+    run.process = StartHook(script, session, run);
     if (!run.process) {
         run.locked.reset();
         if (run.error.empty()) run.error = "无法启动 PowerShell，请检查脚本路径和用户权限";

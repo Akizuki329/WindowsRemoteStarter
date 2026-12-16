@@ -3,7 +3,7 @@
 #include <windows.h>
 
 namespace wrs {
-bool RegisterScript(HWND, Config&, size_t, const std::string&, int);
+bool RegisterScript(HWND, Config&, size_t, const std::string&);
 void ChangeSigningCertificate(HWND, Config&);
 void RecoverScript(HWND);
 }

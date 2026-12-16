@@ -105,15 +105,13 @@ std::string Config::ToJson() const {
     return o.Dump();
 }
 
-int Config::HookMode(const std::string& path) const {
+bool Config::HasHookPins(const std::string& path) const {
     auto valid = [](const std::string& digest) {
         return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos;
     };
     auto h = hookHashes.find(path), s = hookSigners.find(path);
-    if (h == hookHashes.end()) return s == hookSigners.end() ? 0 : -1;
-    if (!valid(h->second)) return -1;
-    if (s == hookSigners.end()) return 1;
-    return valid(s->second) ? 2 : -1;
+    return h != hookHashes.end() && s != hookSigners.end() &&
+           valid(h->second) && valid(s->second);
 }
 
 bool Config::Load() {

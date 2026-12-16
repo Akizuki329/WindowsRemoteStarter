@@ -180,12 +180,6 @@ void AddTips(HWND hwnd) {
 }
 
 // The append position denotes registration; other positions replace one entry.
-void InitHookMode(HWND hwnd) {
-    for (auto label : {L"沿用系统策略", L"允许此版本使用 RemoteSigned", L"自动签名并锁定此版本（将签名写入原文件）"})
-        SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
-    SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_SETCURSEL, 2, 0);
-}
-
 std::wstring TrialRequest(const std::string&, bool);
 
 bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
@@ -210,14 +204,8 @@ bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
         return false;
     }
     auto key = wrs::WideToUtf8(value);
-    int mode = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_GETCURSEL, 0, 0));
-    if (mode < 0) return false;
     auto old = index < cfg.hooks.size() ? cfg.hooks[index] : std::string();
-    if (mode < 2 && !old.empty() && (cfg.HookMode(old) > mode || cfg.HookMode(old) < 0) &&
-        MessageBoxW(hwnd, mode ? L"将只核对文件哈希，不再验证签名者。继续？" :
-            L"将不再核对文件哈希和签名者，仅沿用系统策略。继续？",
-            L"降低校验范围", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) return false;
-    if (mode == 2 && TrialRequest(":capabilities",false) != L"hook-signing-v1/" + wrs::Utf8ToWide(wrs::version::Full())) {
+    if (TrialRequest(":capabilities",false) != L"hook-signing-v2/" + wrs::Utf8ToWide(wrs::version::Full())) {
         MessageBoxW(hwnd,L"请同步升级并启动支持签名验证的服务。降级前请备份配置，旧版会丢失签名保护。",
                     L"服务版本不兼容",MB_ICONERROR);
         return false;
@@ -226,7 +214,7 @@ bool SaveHook(HWND hwnd, wrs::Config& cfg, size_t index) {
         MessageBoxW(hwnd,L"脚本正在执行，请稍后重试。",L"Hook",MB_ICONWARNING);
         return false;
     }
-    return wrs::RegisterScript(hwnd,cfg,index,key,mode);
+    return wrs::RegisterScript(hwnd,cfg,index,key);
 }
 
 std::wstring TrialRequest(const std::string& path, bool start) {
@@ -246,19 +234,17 @@ std::wstring TrialRequest(const std::string& path, bool start) {
 void SelectHook(HWND hwnd, wrs::Config& cfg, int index) {
     bool selected = index >= 0 && static_cast<size_t>(index) < cfg.hooks.size();
     SetDlgItemTextW(hwnd, IDC_HOOKS, selected ? wrs::Utf8ToWide(cfg.hooks[index]).c_str() : L"");
-    int mode = selected ? cfg.HookMode(cfg.hooks[index]) : 2;
-    SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_SETCURSEL, mode, 0);
     KillTimer(hwnd, 1);
     SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"");
-    if (mode < 0) SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"配置异常，请选择模式后重新保存。");
-    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE, IDC_HOOK_MODE, IDC_HOOK_TRIAL})
+    if (selected && !cfg.HasHookPins(cfg.hooks[index]))
+        SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请核对脚本并点击“保存修改”完成签名锁定。");
+    for (int id : {IDC_HOOKS, IDC_HOOK_UPDATE, IDC_HOOK_REMOVE, IDC_HOOK_TRIAL})
         EnableWindow(GetDlgItem(hwnd, id), selected);
 }
 
 INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto cfg = reinterpret_cast<wrs::Config*>(GetWindowLongPtrW(hwnd, DWLP_USER));
     if (msg == WM_INITDIALOG) {
-        InitHookMode(hwnd);
         cfg = reinterpret_cast<wrs::Config*>(lp);
         SetWindowLongPtrW(hwnd, DWLP_USER, lp);
         for (const auto& path : cfg->hooks)
@@ -287,7 +273,7 @@ INT_PTR CALLBACK HookManagerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TIMER || LOWORD(wp) == IDC_HOOK_TRIAL) {
         bool start = msg == WM_COMMAND;
         if (start && (DlgText(hwnd, IDC_HOOKS) != wrs::Utf8ToWide(cfg->hooks[index]) ||
-            SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_GETCURSEL, 0, 0) != cfg->HookMode(cfg->hooks[index]))) {
+            !cfg->HasHookPins(cfg->hooks[index]))) {
             SetDlgItemTextW(hwnd, IDC_TRIAL_STATUS, L"请先保存修改，再试运行。");
             return TRUE;
         }
@@ -549,7 +535,6 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return TRUE;
 
     case WM_INITDIALOG: {
-        InitHookMode(hwnd);
         if (IsElevated()) wrs::RecoverScript(hwnd);
         wrs::SetLogFile(wrs::GetManagerLogPath());
         wrs::Config cfg;
@@ -591,7 +576,6 @@ INT_PTR CALLBACK MainDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             break;
         case IDC_HOOK_REGISTER:
             if (SaveHook(hwnd, cfg, cfg.hooks.size())) {
-                SendDlgItemMessageW(hwnd, IDC_HOOK_MODE, CB_SETCURSEL, 2, 0);
                 SetDlgItemTextW(hwnd, IDC_HOOKS, L"");
                 AppendLog(hwnd, L"已注册 Hook：" + wrs::Utf8ToWide(cfg.hooks.back()));
             }

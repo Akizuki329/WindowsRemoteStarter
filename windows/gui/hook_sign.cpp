@@ -168,7 +168,7 @@ void RecoverScript(HWND hwnd) {
     if (before.size()==64 && after.size()==64 && backup.parent_path()==path.parent_path() &&
         !_wcsicmp(path.extension().c_str(),L".ps1") && backup.extension()==L".bak") {
         auto hash=target.Hash(path,true);
-        if (hash==before || (hash==after && config.Load() && config.HookMode(key)==2 &&
+        if (hash==before || (hash==after && config.Load() && config.HasHookPins(key) &&
                              config.hookHashes.at(key)==after)) {
             LockedScript saved;
             if (GetFileAttributesW(backup.c_str())==INVALID_FILE_ATTRIBUTES)
@@ -197,7 +197,7 @@ void ChangeSigningCertificate(HWND hwnd, Config& cfg) {
 }
 
 
-bool RegisterScript(HWND hwnd, Config& cfg, size_t index, const std::string& key, int mode) {
+bool RegisterScript(HWND hwnd, Config& cfg, size_t index, const std::string& key) {
     EditGuard guard;
     if (!guard.Ready(hwnd,cfg)) return false;
     Config next=cfg;
@@ -213,97 +213,90 @@ bool RegisterScript(HWND hwnd, Config& cfg, size_t index, const std::string& key
     } else next.hooks.push_back(key);
 
     LockedScript source;
-    if (mode) {
-        auto hash=source.Hash(path,mode==2);
-        if (hash.empty()) return Error(hwnd,L"文件被占用、存在链接或目录权限不安全，请使用管理员和 SYSTEM 控制的本机目录。\n"+source.failedPath);
-        next.hookHashes[key]=hash;
-    }
+    auto hash=source.Hash(path,true);
+    if (hash.empty()) return Error(hwnd,L"文件被占用、存在链接或目录权限不安全，请使用管理员和 SYSTEM 控制的本机目录。\n"+source.failedPath);
+    next.hookHashes[key]=hash;
     bool saved=false;
-    Signature sig;
-    if (mode==2) {
-        sig=InspectSignature(path);
-        if (!previous.empty() && sig.pin!=previous)
-            return Error(hwnd,L"已登记的签名者发生变化或签名丢失，拒绝覆盖。");
-        if (sig.status=="Valid" && sig.pin.size()==64) {
-            next.hookSigners[key]=sig.pin;
-        } else {
-            if (sig.status=="HashMismatch" && !previous.empty() && sig.pin==previous) {
-                if (!Confirm(hwnd,L"脚本内容已更改。核对后使用默认签名证书重新签名？\n"+path.wstring())) return false;
-            } else if (sig.status!="NotSigned") {
-                return Error(hwnd,L"签名损坏、发布者未受信任或验签失败，未覆盖文件。\n"+Utf8ToWide(sig.status));
-            }
-            if (next.hookSigningCert.empty()) next.hookSigningCert=Choose(hwnd);
-            if (next.hookSigningCert.empty()) return false;
-            GUID guid{};
-            wchar_t token[40]{};
-            if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid,token,40)) return Error(hwnd,L"无法创建临时名称。");
-            auto base=path.parent_path()/token;
-            Path temp=base.wstring()+L".ps1", backup=base.wstring()+L".bak";
-            if (!source.CopyTo(temp)) return Error(hwnd,L"无法创建受保护副本。\n"+temp.wstring());
-            Temporary cleanup{temp};
-            const auto before=next.hookHashes.at(key);
-            {
-                LockedScript copy;
-                if (copy.Hash(temp,true)!=before) return Error(hwnd,L"副本校验失败。");
-            }
-            if (!Sign(temp,next.hookSigningCert))
-                return Error(hwnd,L"签名失败。请检查私钥权限、证书有效期和发布者信任，必要时在已注册列表更换证书。");
-            {
-                LockedScript signedCopy;
-                auto after=signedCopy.Hash(temp,true);
-                sig=InspectSignature(temp);
-                if (after.empty() || sig.status!="Valid" || sig.pin.size()!=64 ||
-                    sig.pin!=next.hookSigningCert.substr(next.hookSigningCert.find(':')+1))
-                    return Error(hwnd,L"签名副本验证失败。");
-                next.hookHashes[key]=after;
-                next.hookSigners[key]=sig.pin;
-            }
-            LockedScript check;
-            if (check.Hash(path,true)!=before || !source.SameFile(check))
-                return Error(hwnd,L"文件已变化，保存中止。");
-            auto after=next.hookHashes.at(key);
-            if (!WriteProtectedFile(Journal(),key+"\n"+WideToUtf8(backup.wstring())+"\n"+before+"\n"+after,false))
-                return Error(hwnd,L"无法写入恢复记录。");
-            check.ReleaseFile();
-            source.ReleaseFile();
-            // ReplaceFile preserves the destination ACL and named streams (including Zone.Identifier).
-            if (!ReplaceFileW(path.c_str(),temp.c_str(),backup.c_str(),0,nullptr,nullptr)) {
-                LockedScript unchanged;
-                if (unchanged.Hash(path,true)==before && source.SameFile(unchanged) &&
-                    GetFileAttributesW(backup.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND) {
-                    DeleteFileW(Journal().c_str());
-                    return Error(hwnd,L"文件被占用或替换失败，原文件未变。");
-                }
-                return Error(hwnd,L"文件被占用或替换失败。请重新打开管理工具检查恢复记录。\n"+backup.wstring());
-            }
-            cleanup.path.clear();
-            bool committed=false;
-            {
-                LockedScript finalFile,original;
-                if (finalFile.Hash(path,true)==after && original.Hash(backup,true)==before &&
-                    source.SameFile(original)) {
-                    auto verified=InspectSignature(path);
-                    committed=verified.status=="Valid" && verified.pin==sig.pin && next.Save();
-                }
-            }
-            if (!committed) {
-                if (Restore(path,backup,before,after)) {
-                    DeleteFileW(Journal().c_str());
-                    return Error(hwnd,L"复验或配置保存失败，已恢复原文件。");
-                }
-                return Error(hwnd,L"保存中断，请检查原稿备份并重开管理工具。\n"+backup.wstring());
-            }
-            if (DeleteFileW(backup.c_str())) DeleteFileW(Journal().c_str());
-            saved=true;
+    auto sig=InspectSignature(path);
+    if (!previous.empty() && sig.pin!=previous)
+        return Error(hwnd,L"已登记的签名者发生变化或签名丢失，拒绝覆盖。");
+    if (sig.status=="Valid" && sig.pin.size()==64) {
+        next.hookSigners[key]=sig.pin;
+    } else {
+        if (sig.status=="HashMismatch" && !previous.empty() && sig.pin==previous) {
+            if (!Confirm(hwnd,L"脚本内容已更改。核对后使用默认签名证书重新签名？\n"+path.wstring())) return false;
+        } else if (sig.status!="NotSigned") {
+            return Error(hwnd,L"签名损坏、发布者未受信任或验签失败，未覆盖文件。\n"+Utf8ToWide(sig.status));
         }
+        if (next.hookSigningCert.empty()) next.hookSigningCert=Choose(hwnd);
+        if (next.hookSigningCert.empty()) return false;
+        GUID guid{};
+        wchar_t token[40]{};
+        if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid,token,40)) return Error(hwnd,L"无法创建临时名称。");
+        auto base=path.parent_path()/token;
+        Path temp=base.wstring()+L".ps1", backup=base.wstring()+L".bak";
+        if (!source.CopyTo(temp)) return Error(hwnd,L"无法创建受保护副本。\n"+temp.wstring());
+        Temporary cleanup{temp};
+        const auto before=next.hookHashes.at(key);
+        {
+            LockedScript copy;
+            if (copy.Hash(temp,true)!=before) return Error(hwnd,L"副本校验失败。");
+        }
+        if (!Sign(temp,next.hookSigningCert))
+            return Error(hwnd,L"签名失败。请检查私钥权限、证书有效期和发布者信任，必要时在已注册列表更换证书。");
+        {
+            LockedScript signedCopy;
+            auto after=signedCopy.Hash(temp,true);
+            sig=InspectSignature(temp);
+            if (after.empty() || sig.status!="Valid" || sig.pin.size()!=64 ||
+                sig.pin!=next.hookSigningCert.substr(next.hookSigningCert.find(':')+1))
+                return Error(hwnd,L"签名副本验证失败。");
+            next.hookHashes[key]=after;
+            next.hookSigners[key]=sig.pin;
+        }
+        LockedScript check;
+        if (check.Hash(path,true)!=before || !source.SameFile(check))
+            return Error(hwnd,L"文件已变化，保存中止。");
+        auto after=next.hookHashes.at(key);
+        if (!WriteProtectedFile(Journal(),key+"\n"+WideToUtf8(backup.wstring())+"\n"+before+"\n"+after,false))
+            return Error(hwnd,L"无法写入恢复记录。");
+        check.ReleaseFile();
+        source.ReleaseFile();
+        // ReplaceFile preserves the destination ACL and named streams (including Zone.Identifier).
+        if (!ReplaceFileW(path.c_str(),temp.c_str(),backup.c_str(),0,nullptr,nullptr)) {
+            LockedScript unchanged;
+            if (unchanged.Hash(path,true)==before && source.SameFile(unchanged) &&
+                GetFileAttributesW(backup.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND) {
+                DeleteFileW(Journal().c_str());
+                return Error(hwnd,L"文件被占用或替换失败，原文件未变。");
+            }
+            return Error(hwnd,L"文件被占用或替换失败。请重新打开管理工具检查恢复记录。\n"+backup.wstring());
+        }
+        cleanup.path.clear();
+        bool committed=false;
+        {
+            LockedScript finalFile,original;
+            if (finalFile.Hash(path,true)==after && original.Hash(backup,true)==before &&
+                source.SameFile(original)) {
+                auto verified=InspectSignature(path);
+                committed=verified.status=="Valid" && verified.pin==sig.pin && next.Save();
+            }
+        }
+        if (!committed) {
+            if (Restore(path,backup,before,after)) {
+                DeleteFileW(Journal().c_str());
+                return Error(hwnd,L"复验或配置保存失败，已恢复原文件。");
+            }
+            return Error(hwnd,L"保存中断，请检查原稿备份并重开管理工具。\n"+backup.wstring());
+        }
+        if (DeleteFileW(backup.c_str())) DeleteFileW(Journal().c_str());
+        saved=true;
     }
     if (!saved && !next.Save()) return Error(hwnd,L"配置保存失败，请检查写入权限。");
     cfg=std::move(next);
-    if (mode==2) {
-        auto message=path.filename().wstring()+L"\n签名者及到期日期："+Utf8ToWide(sig.details)+
-            L"\n已保存。可在“查看已注册”中选择“试运行”。";
-        MessageBoxW(hwnd,message.c_str(),L"Hook",MB_ICONINFORMATION);
-    }
+    auto message=path.filename().wstring()+L"\n签名者及到期日期："+Utf8ToWide(sig.details)+
+        L"\n已保存。可在“查看已注册”中选择“试运行”。";
+    MessageBoxW(hwnd,message.c_str(),L"Hook",MB_ICONINFORMATION);
     return true;
 }
 } // namespace

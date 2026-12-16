@@ -11,16 +11,9 @@ try {
         $body = @('# 中文测试',('$marker = Join-Path $PSScriptRoot "' + $name + '.ok"'),
             'if (!(Test-Path -LiteralPath $marker)) { [IO.File]::WriteAllText($marker,"one") }')
         [IO.File]::WriteAllLines($path,$body,[Text.UTF8Encoding]::new($true))
-        $marker = Join-Path $dir "$name.ok"
-        foreach ($i in 1,2) {
-            & $ps -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $path
-            if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($marker) -ne 'one') {throw "run $name"}
-            if ([IO.Directory]::GetFiles($dir,'*.ok').Length -ne 1) {throw 'unexpected marker'}
-            if ($i -eq 1) {$stamp = [IO.File]::GetLastWriteTimeUtc($marker)}
-            elseif ($stamp -ne [IO.File]::GetLastWriteTimeUtc($marker)) {throw 'duplicate run'}
-        }
-        [IO.File]::Delete($marker)
-        Write-Output "$name independent and repeat runs passed"
+        $proc = Start-Process -FilePath $ps -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy AllSigned -File ""$path""" -WindowStyle Hidden -Wait -PassThru
+        if ($proc.ExitCode -eq 0 -or [IO.Directory]::GetFiles($dir,'*.ok').Length) {throw 'unsigned script executed'}
+        Write-Output "$name unsigned rejection passed"
     }
     $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=WRS Fixture $id" -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.19={critical}{text}ca=0'
     foreach ($name in $names) {

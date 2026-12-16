@@ -12,20 +12,20 @@ int wmain(int argc, wchar_t** argv) {
     const std::string key="C:\\a.ps1";
     Config cfg;
     cfg.hooks.push_back(key);
-    auto mode=[&] { return Config::FromJson(cfg.ToJson()).HookMode(key); };
-    CHECK(mode()==0);
+    auto pinned=[&] { return Config::FromJson(cfg.ToJson()).HasHookPins(key); };
+    CHECK(!pinned());
     cfg.hookHashes[key]=std::string(64,'1');
-    CHECK(mode()==1);
+    CHECK(!pinned());
     cfg.hookSigners[key]=std::string(64,'b');
     cfg.hookSigningCert="CurrentUser\\My:"+std::string(64,'a');
-    CHECK(mode()==2);
+    CHECK(pinned());
     CHECK(Config::FromJson(cfg.ToJson()).hookSigningCert==cfg.hookSigningCert);
     cfg.hookHashes.clear();
-    CHECK(mode()==-1);
+    CHECK(!pinned());
     cfg.hookHashes[key]="bad";
-    CHECK(mode()==-1);
-    CHECK(Config::FromJson(R"({"hooks":["x"],"hook_signers":{"x":false}})").HookMode("x")==-1);
-    CHECK(Config::FromJson(R"({"hooks":["x"],"hook_hashes":[]})").HookMode("x")==-1);
+    CHECK(!pinned());
+    CHECK(!Config::FromJson(R"({"hooks":["x"],"hook_signers":{"x":false}})").HasHookPins("x"));
+    CHECK(!Config::FromJson(R"({"hooks":["x"],"hook_hashes":[]})").HasHookPins("x"));
     CHECK(RunHookTool(L"throw 'failure'",L"").empty());
     CHECK(RunHookTool(L"[Console]::Write($data[0])",L"中文'[] $()")=="中文'[] $()");
     if (argc==2) {
